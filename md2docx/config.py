@@ -64,3 +64,21 @@ CAPTION_SPACE_AFTER = Pt(4)
 TABLE_ALIGNMENT = WD_TABLE_ALIGNMENT.CENTER
 TABLE_HEADER_BG = "E8EEF5"  # Xanh nhạt chuyên nghiệp
 TABLE_BORDER_COLOR = "CCCCCC"
+
+# 9. Hình ảnh
+TEXT_WIDTH_CM = 16.0        # Bề rộng vùng chữ: 21 - 3 - 2
+FIGURE_WIDTH_CM = 14.5      # Bề rộng mặc định của hình
+FIGURE_MAX_HEIGHT_CM = 20.0 # Hình cao hơn sẽ được thu nhỏ để còn chỗ cho chú thích
+
+# 10. Danh sách: ký hiệu đầu dòng và kiểu số theo từng cấp (cấp sâu hơn lặp lại)
+LIST_BULLETS = ("-", "+", "•")
+LIST_NUMBER_FORMATS = ("decimal", "lowerLetter", "lowerRoman")
+LIST_INDENT = Cm(1.0)       # Ký hiệu cấp 1 thẳng hàng với dòng đầu của đoạn văn
+LIST_HANGING = Cm(0.7)
+
+# 11. Khối mã nguồn
+CODE_FONT_FAMILY = "Courier New"
+CODE_FONT_SIZE = Pt(10)
+CODE_INLINE_FONT_SIZE = Pt(11)
+CODE_BG = "F5F5F5"
+LINK_COLOR = RGBColor(0, 102, 204)

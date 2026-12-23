@@ -4,10 +4,23 @@ Bộ định chỉ mục và tính toán tĩnh 2-pass (Indexer & Static Resolver
 - Pass 2: Thay thế tham chiếu chéo ([@fig:...], [@tbl:...], [@eq:...]) thành số hiển thị tĩnh.
 """
 import re
-from typing import Dict, List, Any, Optional
+from typing import Any, Callable, Dict, List, Optional
+
+from .bibtex import parse_bibtex
+from .parser import MarkdownDocParser
+
+# Khóa trích dẫn / nhãn: cho phép dấu chấm và gạch chéo ở giữa (doe.2020, DBLP:conf/x) nhưng không ở cuối
+_KEY = r'[\w](?:[\w:./+-]*\w)?'
+_LABEL_PREFIXES = ("fig:", "tbl:", "eq:", "sec:")
+_BARE_KEY = rf'(?<![\w@])@({_KEY})'
+# Tiền tố chương do người viết tự gõ: 'Chương 1.', 'CHƯƠNG II:', 'Chương 3 -', '5.'  (không phải 'Chương trình ...')
+_CHAPTER_PREFIX = re.compile(
+    r'^(?:CHƯƠNG\s+(?:\d+\b|[IVXLC]+(?=\s*(?:[.:–—-]|$)))\s*[.:–—-]?|\d+[.:)](?=\s))\s*', re.IGNORECASE)
 
 class DocIndexer:
-    def __init__(self):
+    def __init__(self, warn: Callable[[str], None] = print):
+        self.warn = warn
+
         # State counters
         self.chapter_idx = 0
         self.h2_idx = 0
@@ -20,7 +33,10 @@ class DocIndexer:
         self.in_appendix = False
         self.appendix_idx = 0
         self.current_appendix_letter = ""
-        
+
+        # Đang ở phần đầu tài liệu (Lời cảm ơn, ...): đề mục con không đánh số
+        self.in_front_matter = False
+
         # Symbol table: id -> display_label (ví dụ: 'fig:arch' -> 'Hình 1.1')
         self.symbols: Dict[str, str] = {}
         
@@ -82,40 +98,36 @@ class DocIndexer:
         t_upper = clean_title.upper()
         
         if ("MỤC LỤC" in t_upper or "TABLE OF CONTENTS" in t_upper) and not info.get("is_toc"):
-            print(f"[CẢNH BÁO] Tiêu đề '{clean_title}' có khả năng là Mục lục nhưng thiếu '{{#toc .frontmatter}}'. Bảng Mục lục tự động sẽ không được sinh ra!")
+            self.warn(f"Tiêu đề '{clean_title}' có khả năng là Mục lục nhưng thiếu '{{#toc .frontmatter}}'. Bảng Mục lục tự động sẽ không được sinh ra!")
             
         elif ("DANH MỤC HÌNH" in t_upper or "DANH MỤC CÁC HÌNH" in t_upper or "LIST OF FIGURES" in t_upper) and not info.get("is_lof"):
-            print(f"[CẢNH BÁO] Tiêu đề '{clean_title}' có khả năng là Danh mục hình ảnh nhưng thiếu '{{#lof .frontmatter}}'. Danh mục hình sẽ không được sinh ra!")
+            self.warn(f"Tiêu đề '{clean_title}' có khả năng là Danh mục hình ảnh nhưng thiếu '{{#lof .frontmatter}}'. Danh mục hình sẽ không được sinh ra!")
             
         elif ("DANH MỤC BẢNG" in t_upper or "DANH MỤC CÁC BẢNG" in t_upper or "LIST OF TABLES" in t_upper) and not info.get("is_lot"):
-            print(f"[CẢNH BÁO] Tiêu đề '{clean_title}' có khả năng là Danh mục bảng biểu nhưng thiếu '{{#lot .frontmatter}}'. Danh mục bảng sẽ không được sinh ra!")
+            self.warn(f"Tiêu đề '{clean_title}' có khả năng là Danh mục bảng biểu nhưng thiếu '{{#lot .frontmatter}}'. Danh mục bảng sẽ không được sinh ra!")
             
         elif ("TÀI LIỆU THAM KHẢO" in t_upper or "REFERENCES" in t_upper or "BIBLIOGRAPHY" in t_upper) and not info.get("is_references"):
-            print(f"[CẢNH BÁO] Tiêu đề '{clean_title}' có khả năng là Tài liệu tham khảo nhưng thiếu '{{#references -}}'. Danh mục trích dẫn BibTeX sẽ không được kết xuất!")
+            self.warn(f"Tiêu đề '{clean_title}' có khả năng là Tài liệu tham khảo nhưng thiếu '{{#references -}}'. Danh mục trích dẫn BibTeX sẽ không được kết xuất!")
             
         elif re.match(r'^(?:PHỤ\s+LỤC|APPENDIX)\b', t_upper) and not info.get("is_appendix"):
-            print(f"[CẢNH BÁO] Tiêu đề '{clean_title}' có khả năng là Phụ lục nhưng thiếu '{{.appendix}}'. Các đề mục con và bảng/hình sẽ không chuyển sang đánh số chữ cái (A, B, C...)!")
+            self.warn(f"Tiêu đề '{clean_title}' có khả năng là Phụ lục nhưng thiếu '{{.appendix}}'. Các đề mục con và bảng/hình sẽ không chuyển sang đánh số chữ cái (A, B, C...)!")
             
         elif any(fm in t_upper for fm in ["LỜI CẢM ƠN", "LỜI CAM ĐOAN", "TÓM TẮT"]) and not info.get("is_front_matter"):
-            print(f"[CẢNH BÁO] Tiêu đề '{clean_title}' thuộc phần đầu tài liệu nhưng thiếu '{{.frontmatter}}'. Tiêu đề này sẽ bị xử lý như một Chương nội dung!")
+            self.warn(f"Tiêu đề '{clean_title}' thuộc phần đầu tài liệu nhưng thiếu '{{.frontmatter}}'. Tiêu đề này sẽ bị xử lý như một Chương nội dung!")
             
         elif any(sb in t_upper for sb in ["MỞ ĐẦU", "KẾT LUẬN"]) and not info.get("is_unnumbered"):
-            print(f"[CẢNH BÁO] Tiêu đề '{clean_title}' thường là phần không đánh số nhưng thiếu '{{-}}'. Tiêu đề này sẽ được đánh số như một Chương bình thường!")
+            self.warn(f"Tiêu đề '{clean_title}' thường là phần không đánh số nhưng thiếu '{{-}}'. Tiêu đề này sẽ được đánh số như một Chương bình thường!")
 
     def audit_document(self):
         """Kiểm toán tổng thể tài liệu sau Pass 1 và in cảnh báo nếu thiếu các thành phần cấu trúc"""
-        warnings = []
         if not self.has_toc_heading:
-            warnings.append("[CẢNH BÁO] Tài liệu không chứa tiêu đề Mục lục '{#toc .frontmatter}'. Báo cáo xuất ra sẽ thiếu bảng Mục lục.")
+            self.warn("Tài liệu không chứa tiêu đề Mục lục '{#toc .frontmatter}'. Báo cáo xuất ra sẽ thiếu bảng Mục lục.")
         if self.figures_catalog and not self.has_lof_heading:
-            warnings.append(f"[CẢNH BÁO] Tài liệu có chứa {len(self.figures_catalog)} hình ảnh nhưng thiếu tiêu đề Danh mục hình '{{#lof .frontmatter}}'.")
+            self.warn(f"Tài liệu có chứa {len(self.figures_catalog)} hình ảnh nhưng thiếu tiêu đề Danh mục hình '{{#lof .frontmatter}}'.")
         if self.tables_catalog and not self.has_lot_heading:
-            warnings.append(f"[CẢNH BÁO] Tài liệu có chứa {len(self.tables_catalog)} bảng biểu nhưng thiếu tiêu đề Danh mục bảng '{{#lot .frontmatter}}'.")
+            self.warn(f"Tài liệu có chứa {len(self.tables_catalog)} bảng biểu nhưng thiếu tiêu đề Danh mục bảng '{{#lot .frontmatter}}'.")
         if self.cited_entries and not self.has_references_heading:
-            warnings.append(f"[CẢNH BÁO] Tài liệu trích dẫn {len(self.cited_entries)} nguồn tài liệu BibTeX nhưng không có tiêu đề '{{#references -}}'. Danh mục trích dẫn sẽ không xuất hiện.")
-        
-        for w in warnings:
-            print(w)
+            self.warn(f"Tài liệu trích dẫn {len(self.cited_entries)} nguồn tài liệu BibTeX nhưng không có tiêu đề '{{#references -}}'. Danh mục trích dẫn sẽ không xuất hiện.")
 
     def register_heading(self, level: int, raw_title: str) -> dict:
         """
@@ -141,407 +153,275 @@ class DocIndexer:
         if is_references:
             self.has_references_heading = True
 
+        def result(kind: str, display: str, **flags) -> dict:
+            base = {
+                "level": level, "type": kind, "display": display, "id": heading_id,
+                "is_front_matter": False, "is_toc": False, "is_lof": False, "is_lot": False,
+                "is_references": False, "is_appendix": False, "is_unnumbered": False,
+            }
+            return base | flags
+
         # Heading 1
         if level == 1:
+            self.in_front_matter = is_front_matter
+            self.in_appendix = is_appendix and not is_front_matter
+
             if is_front_matter:
-                self.in_appendix = False
-                res = {
-                    "level": 1,
-                    "type": "front_matter",
-                    "display": clean_title.upper(),
-                    "chapter_num": 0,
-                    "is_front_matter": True,
-                    "is_toc": is_toc,
-                    "is_lof": is_lof,
-                    "is_lot": is_lot,
-                    "is_references": False,
-                    "is_appendix": False,
-                    "is_unnumbered": True,
-                    "id": heading_id
-                }
+                res = result("front_matter", clean_title.upper(), is_front_matter=True, is_unnumbered=True,
+                             is_toc=is_toc, is_lof=is_lof, is_lot=is_lot)
+
             elif is_appendix:
-                self.in_appendix = True
-                # Trích xuất ký tự chữ cái nếu có trong tiêu đề (ví dụ: Phụ lục A, Phụ lục B)
-                m_letter = re.search(r'(?:PHỤ\s+LỤC|APPENDIX)\s+([A-Za-z]|\d+)', clean_title, re.IGNORECASE)
+                # Trích xuất ký hiệu nếu có trong tiêu đề (Phụ lục A, Phụ lục 2), không lấy nhầm
+                # chữ cái đầu của từ kế tiếp (PHỤ LỤC CẤU HÌNH)
+                m_letter = re.search(r'(?:PHỤ\s+LỤC|APPENDIX)\s+([A-Za-z]|\d{1,2})\b', clean_title, re.IGNORECASE)
                 if m_letter:
                     spec = m_letter.group(1)
-                    if spec.isalpha():
-                        letter = spec.upper()
-                        self.appendix_idx = ord(letter) - ord('A') + 1
-                    else:
-                        self.appendix_idx = int(spec)
-                        letter = chr(ord('A') + self.appendix_idx - 1)
+                    self.appendix_idx = ord(spec.upper()) - ord('A') + 1 if spec.isalpha() else max(1, int(spec))
                 else:
                     self.appendix_idx += 1
-                    letter = chr(ord('A') + self.appendix_idx - 1)
+                letter = self._appendix_letter(self.appendix_idx)
 
                 self.current_appendix_letter = letter
-                self.h2_idx = 0
-                self.h3_idx = 0
-                self.fig_idx = 0
-                self.tbl_idx = 0
-                self.eq_idx = 0
+                self._reset_counters()
 
                 # Chuẩn hóa tên hiển thị phụ lục
+                display = clean_title.upper()
                 if not re.match(r'^(?:PHỤ\s+LỤC|APPENDIX)\b', clean_title, re.IGNORECASE):
-                    display = f"PHỤ LỤC {letter}. {clean_title.upper()}"
-                else:
-                    display = clean_title.upper()
+                    display = f"PHỤ LỤC {letter}. {display}"
+                res = result("special_body", display, is_appendix=True, is_unnumbered=is_unnumbered, appendix_letter=letter)
 
-                res = {
-                    "level": 1,
-                    "type": "special_body",
-                    "display": display,
-                    "chapter_num": self.chapter_idx,
-                    "appendix_letter": letter,
-                    "is_front_matter": False,
-                    "is_toc": False,
-                    "is_lof": False,
-                    "is_lot": False,
-                    "is_references": False,
-                    "is_appendix": True,
-                    "is_unnumbered": is_unnumbered,
-                    "id": heading_id
-                }
             elif is_references:
-                self.in_appendix = False
-                res = {
-                    "level": 1,
-                    "type": "special_body",
-                    "display": clean_title.upper(),
-                    "chapter_num": self.chapter_idx,
-                    "is_front_matter": False,
-                    "is_toc": False,
-                    "is_lof": False,
-                    "is_lot": False,
-                    "is_references": True,
-                    "is_appendix": False,
-                    "is_unnumbered": True,
-                    "id": heading_id
-                }
+                res = result("special_body", clean_title.upper(), is_references=True, is_unnumbered=True)
+
             elif is_unnumbered:
-                self.in_appendix = False
-                m = re.match(r'^(?:CHƯƠNG\s+\d+[\.:\s]*|\d+[\.:\s]*)(.*)$', clean_title, re.IGNORECASE)
-                final_title = m.group(1).strip() if m else clean_title
-                res = {
-                    "level": 1,
-                    "type": "special_body",
-                    "display": final_title.upper(),
-                    "chapter_num": self.chapter_idx,
-                    "is_front_matter": False,
-                    "is_toc": False,
-                    "is_lof": False,
-                    "is_lot": False,
-                    "is_references": False,
-                    "is_appendix": False,
-                    "is_unnumbered": True,
-                    "id": heading_id
-                }
+                final_title = _CHAPTER_PREFIX.sub('', clean_title)
+                res = result("special_body", final_title.upper(), is_unnumbered=True)
+
             else:
                 # Chương thông thường
-                self.in_appendix = False
                 self.chapter_idx += 1
-                self.h2_idx = 0
-                self.h3_idx = 0
-                self.fig_idx = 0
-                self.tbl_idx = 0
-                self.eq_idx = 0
-                
-                m = re.match(r'^(?:CHƯƠNG\s+\d+[\.:\s]*)(.*)$', clean_title, re.IGNORECASE)
-                c_title = m.group(1).strip() if m else clean_title
-                display = f"CHƯƠNG {self.chapter_idx}. {c_title.upper()}"
-                res = {
-                    "level": 1,
-                    "type": "chapter",
-                    "display": display,
-                    "chapter_num": self.chapter_idx,
-                    "is_front_matter": False,
-                    "is_toc": False,
-                    "is_lof": False,
-                    "is_lot": False,
-                    "is_references": False,
-                    "is_appendix": False,
-                    "is_unnumbered": False,
-                    "id": heading_id
-                }
+                # Hình / bảng / công thức ở phần Mở đầu đã mang số 1.x, nên Chương 1 đếm tiếp để không trùng số
+                self._reset_counters(keep_labels=self.chapter_idx == 1)
+                c_title = _CHAPTER_PREFIX.sub('', clean_title)
+                res = result("chapter", f"CHƯƠNG {self.chapter_idx}. {c_title.upper()}")
 
-        # Heading 2
-        elif level == 2:
-            if is_unnumbered:
-                c_title = re.sub(r'^(?:(?:[A-Za-z]|\d+)(?:\.\d+)+)[\.:\s]+', '', clean_title).strip()
-                res = {
-                    "level": 2,
-                    "type": "section",
-                    "display": c_title,
-                    "num": "",
-                    "is_front_matter": False,
-                    "is_toc": False,
-                    "is_lof": False,
-                    "is_lot": False,
-                    "is_references": False,
-                    "is_appendix": self.in_appendix,
-                    "is_unnumbered": True,
-                    "id": heading_id
-                }
+        # Heading 2, 3
+        elif level in (2, 3):
+            kind = "section" if level == 2 else "subsection"
+            c_title = re.sub(r'^(?:[A-Za-z]|\d+)(?:\.\d+)+[\.:\s]+', '', clean_title).strip()
+            if is_unnumbered or self.in_front_matter:
+                res = result(kind, c_title, is_appendix=self.in_appendix, is_unnumbered=True)
             else:
-                self.h2_idx += 1
-                self.h3_idx = 0
-                curr_prefix = self.current_appendix_letter if self.in_appendix else str(max(1, self.chapter_idx))
-                c_title = re.sub(r'^(?:(?:[A-Za-z]|\d+)\.\d+)[\.:\s]+', '', clean_title).strip()
-                display = f"{curr_prefix}.{self.h2_idx}. {c_title}"
-                res = {
-                    "level": 2,
-                    "type": "section",
-                    "display": display,
-                    "num": f"{curr_prefix}.{self.h2_idx}",
-                    "is_front_matter": False,
-                    "is_toc": False,
-                    "is_lof": False,
-                    "is_lot": False,
-                    "is_references": False,
-                    "is_appendix": self.in_appendix,
-                    "is_unnumbered": False,
-                    "id": heading_id
-                }
-
-        # Heading 3
-        elif level == 3:
-            if is_unnumbered:
-                c_title = re.sub(r'^(?:(?:[A-Za-z]|\d+)(?:\.\d+)+)[\.:\s]+', '', clean_title).strip()
-                res = {
-                    "level": 3,
-                    "type": "subsection",
-                    "display": c_title,
-                    "num": "",
-                    "is_front_matter": False,
-                    "is_toc": False,
-                    "is_lof": False,
-                    "is_lot": False,
-                    "is_references": False,
-                    "is_appendix": self.in_appendix,
-                    "is_unnumbered": True,
-                    "id": heading_id
-                }
-            else:
-                self.h3_idx += 1
-                curr_prefix = self.current_appendix_letter if self.in_appendix else str(max(1, self.chapter_idx))
-                curr_h2 = max(1, self.h2_idx)
-                c_title = re.sub(r'^(?:(?:[A-Za-z]|\d+)\.\d+\.\d+)[\.:\s]+', '', clean_title).strip()
-                display = f"{curr_prefix}.{curr_h2}.{self.h3_idx}. {c_title}"
-                res = {
-                    "level": 3,
-                    "type": "subsection",
-                    "display": display,
-                    "num": f"{curr_prefix}.{curr_h2}.{self.h3_idx}",
-                    "is_front_matter": False,
-                    "is_toc": False,
-                    "is_lof": False,
-                    "is_lot": False,
-                    "is_references": False,
-                    "is_appendix": self.in_appendix,
-                    "is_unnumbered": False,
-                    "id": heading_id
-                }
+                if level == 2:
+                    self.h2_idx += 1
+                    self.h3_idx = 0
+                    num = f"{self._prefix()}.{self.h2_idx}"
+                else:
+                    self.h3_idx += 1
+                    num = f"{self._prefix()}.{max(1, self.h2_idx)}.{self.h3_idx}"
+                res = result(kind, f"{num}. {c_title}", num=num, is_appendix=self.in_appendix)
 
         else:
-            res = {"level": level, "type": "heading", "display": clean_title, "id": heading_id}
+            res = result("heading", clean_title, is_unnumbered=True)
 
         if heading_id:
-            self.symbols[heading_id] = res.get("display", clean_title)
-            if not heading_id.startswith("sec:"):
-                self.symbols[f"sec:{heading_id}"] = res.get("display", clean_title)
+            self._add_symbol(heading_id, "sec:", res["display"])
 
         # Chạy bộ linter cảnh báo tiêu đề
         self.lint_heading(level, clean_title, res)
 
         return res
 
-    def register_figure(self, caption: str, fig_id: Optional[str] = None) -> tuple[str, str]:
-        """
-        Đánh số hình ảnh theo chương / phụ lục: Hình <Chương/Phụ_lục>.<Thứ_tự>
-        """
+    def _prefix(self) -> str:
+        return self.current_appendix_letter if self.in_appendix else str(max(1, self.chapter_idx))
+
+    def _reset_counters(self, keep_labels: bool = False):
+        self.h2_idx = 0
+        self.h3_idx = 0
+        if not keep_labels:
+            self.fig_idx = 0
+            self.tbl_idx = 0
+            self.eq_idx = 0
+
+    @staticmethod
+    def _appendix_letter(idx: int) -> str:
+        """1 -> A, 26 -> Z, 27 -> AA"""
+        letters = ""
+        while idx > 0:
+            idx, rem = divmod(idx - 1, 26)
+            letters = chr(ord('A') + rem) + letters
+        return letters
+
+    def _add_symbol(self, symbol_id: str, prefix: str, display: str):
+        """Lưu nhãn vào bảng tra cứu (cả dạng có và không có tiền tố)"""
+        symbol_id = symbol_id.strip()
+        full_id = symbol_id if symbol_id.startswith(prefix) else prefix + symbol_id
+        if full_id in self.symbols:
+            self.warn(f"Nhãn '{full_id}' bị trùng ({self.symbols[full_id]} và {display}). Tham chiếu sẽ trỏ tới mục sau cùng.")
+        self.symbols[symbol_id] = display
+        self.symbols[full_id] = display
+
+    def _register_captioned(self, kind: str, idx: int, caption: list, catalog: list) -> dict:
+        num = f"{self._prefix()}.{idx}"
+        entry = {
+            "num": num,
+            "label": f"{kind} {num}",
+            "caption": caption,
+            "bookmark": f"bm_{'fig' if kind == 'Hình' else 'tbl'}_{num.replace('.', '_')}",
+        }
+        if any(e["bookmark"] == entry["bookmark"] for e in catalog):  # ví dụ hai phụ lục cùng ký hiệu
+            entry["bookmark"] += f"_{len(catalog)}"
+        catalog.append(entry)
+        return entry
+
+    def register_figure(self, caption: list, fig_id: Optional[str] = None) -> dict:
+        """Đánh số hình ảnh theo chương / phụ lục: Hình <Chương/Phụ_lục>.<Thứ_tự>"""
         self.fig_idx += 1
-        curr_prefix = self.current_appendix_letter if self.in_appendix else str(max(1, self.chapter_idx))
-        label_num = f"{curr_prefix}.{self.fig_idx}"
-        label_text = f"Hình {label_num}"
-        full_caption = f"{label_text}. {caption}" if caption else label_text
-        
+        entry = self._register_captioned("Hình", self.fig_idx, caption, self.figures_catalog)
         if fig_id:
-            # Lưu vào bảng tra cứu
-            clean_id = fig_id.strip()
-            self.symbols[clean_id] = label_text
-            if not clean_id.startswith("fig:"):
-                self.symbols[f"fig:{clean_id}"] = label_text
+            self._add_symbol(fig_id, "fig:", entry["label"])
+        return entry
 
-        self.figures_catalog.append({
-            "num": label_num,
-            "label": label_text,
-            "caption": caption,
-            "full_caption": full_caption
-        })
-        return label_text, full_caption
-
-    def register_table(self, caption: str, tbl_id: Optional[str] = None) -> tuple[str, str]:
-        """
-        Đánh số bảng biểu theo chương / phụ lục: Bảng <Chương/Phụ_lục>.<Thứ_tự>
-        """
+    def register_table(self, caption: list, tbl_id: Optional[str] = None) -> dict:
+        """Đánh số bảng biểu theo chương / phụ lục: Bảng <Chương/Phụ_lục>.<Thứ_tự>"""
         self.tbl_idx += 1
-        curr_prefix = self.current_appendix_letter if self.in_appendix else str(max(1, self.chapter_idx))
-        label_num = f"{curr_prefix}.{self.tbl_idx}"
-        label_text = f"Bảng {label_num}"
-        full_caption = f"{label_text}. {caption}" if caption else label_text
-        
+        entry = self._register_captioned("Bảng", self.tbl_idx, caption, self.tables_catalog)
         if tbl_id:
-            clean_id = tbl_id.strip()
-            self.symbols[clean_id] = label_text
-            if not clean_id.startswith("tbl:"):
-                self.symbols[f"tbl:{clean_id}"] = label_text
-
-        self.tables_catalog.append({
-            "num": label_num,
-            "label": label_text,
-            "caption": caption,
-            "full_caption": full_caption
-        })
-        return label_text, full_caption
+            self._add_symbol(tbl_id, "tbl:", entry["label"])
+        return entry
 
     def register_equation(self, eq_id: Optional[str] = None) -> str:
-        """
-        Đánh số phương trình: (<Chương/Phụ_lục>.<Thứ_tự>)
-        """
+        """Đánh số phương trình: (<Chương/Phụ_lục>.<Thứ_tự>)"""
         self.eq_idx += 1
-        curr_prefix = self.current_appendix_letter if self.in_appendix else str(max(1, self.chapter_idx))
-        label = f"({curr_prefix}.{self.eq_idx})"
+        label = f"({self._prefix()}.{self.eq_idx})"
         if eq_id:
-            clean_id = eq_id.strip()
-            self.symbols[clean_id] = label
-            if not clean_id.startswith("eq:"):
-                self.symbols[f"eq:{clean_id}"] = label
+            self._add_symbol(eq_id, "eq:", label)
         return label
 
     def load_bibtex(self, bib_path: str):
         """Đọc và phân tích cú pháp tệp BibTeX (.bib)"""
-        import os
-        if not os.path.exists(bib_path):
-            return
-        
         try:
-            with open(bib_path, "r", encoding="utf-8") as f:
-                content = f.read()
-            
-            pattern = r'@(\w+)\s*\{\s*([^,]+),\s*(.*?)\n\s*\}'
-            matches = re.finditer(pattern, content, re.DOTALL)
-            for m in matches:
-                entry_type = m.group(1).lower()
-                key = m.group(2).strip()
-                fields_str = m.group(3)
-                fields = {'_type': entry_type, '_key': key}
-                field_pattern = r'(\w+)\s*=\s*[\"{](.*?)[\"}]'
-                for f_m in re.finditer(field_pattern, fields_str, re.DOTALL):
-                    val = re.sub(r'[{}]', '', f_m.group(2))
-                    fields[f_m.group(1).lower()] = re.sub(r'\s+', ' ', val).strip()
-                self.bib_entries[key] = fields
-        except Exception as e:
-            print(f"[CẢNH BÁO] Không đọc được tệp BibTeX {bib_path}: {e}")
+            with open(bib_path, "r", encoding="utf-8-sig") as f:
+                self.bib_entries.update(parse_bibtex(MarkdownDocParser.normalize_source(f.read()), self.warn))
+        except (OSError, UnicodeDecodeError) as e:
+            self.warn(f"Không đọc được tệp BibTeX {bib_path}: {e}")
 
-    def scan_citations(self, text: str):
-        """Pass 1: Quét các khóa trích dẫn trong văn bản để đánh số thứ tự xuất hiện (Vancouver)"""
-        # Bắt cú pháp [@key] hoặc [@key1; @key2] hoặc @key
-        keys = re.findall(r'@([\w:-]+)', text)
-        for k in keys:
-            # Loại trừ nếu là tham chiếu hình/bảng/công thức đã biết
-            if k.startswith(('fig:', 'tbl:', 'eq:')):
+    def scan_citations(self, children: list):
+        """Pass 1: Quét các khóa trích dẫn trong token văn bản để đánh số thứ tự xuất hiện (Vancouver)"""
+        for tok in children:
+            if tok.type == "image":
+                self.scan_citations(tok.children or [])
+            if tok.type != "text":
                 continue
-            if k in self.bib_entries and k not in self.citation_map:
-                self.citation_counter += 1
-                self.citation_map[k] = self.citation_counter
-                self.cited_entries.append(self.bib_entries[k])
+            for k in re.findall(_BARE_KEY, tok.content):
+                if k in self.bib_entries and k not in self.citation_map:
+                    self.citation_counter += 1
+                    self.citation_map[k] = self.citation_counter
+                    self.cited_entries.append(self.bib_entries[k])
 
-    def format_bibliography_entry(self, entry: dict, idx: int) -> str:
-        """Định dạng mục tài liệu tham khảo theo quy chuẩn ĐATN"""
-        author = entry.get('author', 'Tác giả')
-        year = entry.get('year', 'n.d.')
-        title = entry.get('title', 'Tên tài liệu')
-        e_type = entry.get('_type', 'misc')
+    def format_bibliography_entry(self, entry: dict) -> list[tuple[str, bool]]:
+        """Định dạng mục tài liệu tham khảo theo quy chuẩn ĐATN, trả về các đoạn (chữ, in_nghiêng)"""
+        for name, label in (("author", "tác giả"), ("year", "năm")):
+            if not entry.get(name):
+                self.warn(f"Tài liệu tham khảo '{entry['_key']}' thiếu {label} ({name}).")
+        head = f"{entry.get('author') or 'Tác giả'} ({entry.get('year') or 'n.d.'}). "
+        title = entry.get('title') or 'Tên tài liệu'
+        e_type = entry['_type']
+
+        def tail(*names: str) -> str:
+            return "".join(f", {entry[n]}" for n in names if entry.get(n))
 
         if e_type == 'article':
-            journal = entry.get('journal', '')
-            vol = entry.get('volume', '')
-            num = entry.get('number', '')
-            pages = entry.get('pages', '')
-            vol_num = f", {vol}({num})" if vol and num else (f", {vol}" if vol else "")
-            pages_str = f", {pages}" if pages else ""
-            return f"{author} ({year}). {title}. *{journal}*{vol_num}{pages_str}."
+            vol, num = entry.get('volume'), entry.get('number')
+            vol_num = (f", {vol}({num})" if num else f", {vol}") if vol else ""
+            parts = [(f"{head}{title}. ", False), (entry.get('journal', ''), True), (vol_num + tail('pages'), False)]
+        elif e_type in ('inproceedings', 'conference', 'incollection'):
+            parts = [(f"{head}{title}. ", False), (entry.get('booktitle', ''), True),
+                     (tail('publisher', 'address', 'pages'), False)]
+        elif e_type in ('phdthesis', 'mastersthesis', 'thesis'):
+            parts = [(head, False), (title, True), (tail('school', 'institution', 'address'), False)]
+        else:
+            publisher = 'howpublished' if e_type != 'book' and entry.get('howpublished') else 'publisher'
+            parts = [(head, False), (title, True), (tail(publisher, 'institution', 'address'), False)]
 
-        elif e_type == 'book':
-            publisher = entry.get('publisher', '')
-            address = entry.get('address', '')
-            pub_info = f", {publisher}" if publisher else ""
-            addr_info = f", {address}" if address else ""
-            return f"{author} ({year}). *{title}*{pub_info}{addr_info}."
+        link = entry.get('url') or (f"https://doi.org/{entry['doi']}" if entry.get('doi') else "")
+        if link and link not in entry.get('howpublished', ''):
+            parts.append((f". {link}", False))
+        else:
+            parts.append((".", False))
+        return [(text, italic) for text, italic in parts if text]
 
-        elif e_type in ('misc', 'techreport', 'manual'):
-            howpublished = entry.get('howpublished', entry.get('publisher', ''))
-            address = entry.get('address', '')
-            pub_info = f", {howpublished}" if howpublished else ""
-            addr_info = f", {address}" if address else ""
-            return f"{author} ({year}). *{title}*{pub_info}{addr_info}."
+    def resolve_citations(self, text: str) -> str:
+        """Giải trích dẫn trong tiêu đề ngay ở Pass 1, trước khi tiêu đề bị viết hoa (khóa phân biệt hoa thường)"""
+        return self.resolve_cross_references(text) if any(f"@{k}" in text for k in self.citation_map) else text
 
-        return f"{author} ({year}). *{title}*."
+    def _lookup(self, ref_id: str) -> Optional[str]:
+        for key in (ref_id, *(prefix + ref_id for prefix in _LABEL_PREFIXES), ref_id.lower()):
+            if key in self.symbols:
+                return self.symbols[key]
+        if ref_id in self.citation_map:
+            return f"[{self.citation_map[ref_id]}]"
+        return None
+
+    def _resolve_or_warn(self, ref_id: str) -> Optional[str]:
+        display = self._lookup(ref_id)
+        if display is None:
+            where = "nhãn này trong tài liệu" if ref_id.startswith(_LABEL_PREFIXES) else "khóa này trong tệp BibTeX hay nhãn nào trong tài liệu"
+            self.warn(f"Tham chiếu '@{ref_id}' không giải được: không tìm thấy {where}.")
+        return display
 
     def resolve_cross_references(self, text: str) -> str:
         """
-        Pass 2: Thay thế [@fig:...], [@tbl:...], [@eq:...] và [@citekey] bằng số hiển thị
+        Pass 2: Thay thế nhãn và khóa trích dẫn bằng số hiển thị. Chấp nhận các cách viết:
+        [@fig:id], [Hình @fig:id], Hình @fig:id, [@key], [@k1; @k2, tr. 15], @key
         """
-        # 1. Thay thế tham chiếu hình ảnh, bảng biểu, công thức
-        def replace_ref(match):
-            prefix = match.group(1) or ""
-            ref_id = match.group(2)
-            if ref_id in self.symbols:
-                return f"{prefix}{self.symbols[ref_id]}"
-            elif f"fig:{ref_id}" in self.symbols:
-                return f"{prefix}{self.symbols[f'fig:{ref_id}']}"
-            elif f"tbl:{ref_id}" in self.symbols:
-                return f"{prefix}{self.symbols[f'tbl:{ref_id}']}"
-            elif f"eq:{ref_id}" in self.symbols:
-                return f"{prefix}{self.symbols[f'eq:{ref_id}']}"
-            elif ref_id in self.citation_map:
-                return f"{prefix}[{self.citation_map[ref_id]}]"
-            return match.group(0)
+        if '@' not in text:
+            return text
 
-        pattern = r'\[(Hình\s+|Bảng\s+|Công thức\s+)?@([\w:-]+)\]'
-        text = re.sub(pattern, replace_ref, text)
+        def display_at(start: int, source: str, ref_id: str) -> Optional[str]:
+            """Số hiển thị, bỏ bớt chữ 'Hình' / 'Bảng' nếu ngay phía trước đã có"""
+            display = self._resolve_or_warn(ref_id)
+            word = re.search(r'(\w+)\s+\Z', source[max(0, start - 20):start])
+            if display and word and display.lower().startswith(word.group(1).lower() + " "):
+                display = display.split(" ", 1)[1]
+            return display
 
-        # 2. Xử lý trích dẫn nhiều tài liệu: [@k1; @k2] hoặc [@k1, @k2]
-        def repl_multi_cite(m):
-            raw_keys = m.group(1)
-            keys = re.findall(r'@([\w:-]+)', raw_keys)
-            resolved = []
-            for k in keys:
-                if k in self.citation_map:
-                    resolved.append(f"[{self.citation_map[k]}]")
-                elif k in self.symbols:
-                    resolved.append(self.symbols[k])
-                else:
-                    resolved.append(f"[@{k}]")
-            return ",".join(resolved)
+        def resolve_group(m) -> str:
+            inner = m.group(1)
+            if not re.search(_BARE_KEY, inner):
+                return m.group(0)
+            items = re.split(r'\s*;\s*|\s*,\s*(?=@)', inner.strip())
+            parsed = [re.fullmatch(rf'@({_KEY})(?:\s*,\s*|\s+)?([^@]*)', item) for item in items]
+            citations = [p and (p.group(1) in self.bib_entries or self._lookup(p.group(1)) is None) for p in parsed]
+            if all(citations):  # nhóm trích dẫn: [@k1; @k2, tr. 15] -> [1],[2, tr. 15]
+                numbers = [(self._resolve_or_warn(p.group(1)), p.group(2).strip()) for p in parsed]
+                if any(number is None for number, _ in numbers) and len(numbers) == 1:
+                    return m.group(0)
+                return ",".join(f"[{item}]" if number is None else number[:-1] + (f", {locator}]" if locator else "]")
+                                for (number, locator), item in zip(numbers, items))
+            if all(parsed) and not any(p.group(2) for p in parsed):  # [@fig:a; @fig:b] -> Hình 1.1, Hình 1.2
+                shown = [display_at(m.start(), text, p.group(1)) if i == 0 else self._resolve_or_warn(p.group(1))
+                         for i, p in enumerate(parsed)]
+                separator = ", "
+            else:  # [Hình @fig:a và @fig:b]: giữ nguyên chữ, chỉ thay nhãn
+                shown = [re.sub(_BARE_KEY, lambda k: display_at(k.start(), inner, k.group(1)) or k.group(0), inner)]
+                separator = ""
+                if any(self._lookup(k) is None for k in re.findall(_BARE_KEY, inner)):
+                    return m.group(0)
+            return m.group(0) if None in shown else separator.join(shown)
 
-        text = re.sub(r'\[(@[\w:-]+(?:\s*[;,]\s*@[\w:-]+)+)\]', repl_multi_cite, text)
+        def resolve_bare(m) -> str:
+            ref_id = m.group(2)
+            if ref_id.startswith(_LABEL_PREFIXES) and ':' in ref_id:
+                return display_at(m.start(), text, ref_id) or m.group(0)
+            return f"[{self.citation_map[ref_id]}]" if ref_id in self.citation_map else m.group(0)
 
-        # 3. Chuẩn hóa và sắp xếp tăng dần các trích dẫn liền kề: [2],[1] -> [1],[2] (không khoảng trắng)
+        text = re.sub(rf'\[([^\[\]]*@[^\[\]]*)\]|{_BARE_KEY}',
+                      lambda m: resolve_group(m) if m.group(1) is not None else resolve_bare(m), text)
+
+        # Sắp xếp tăng dần các trích dẫn liền kề: [2],[1] -> [1],[2] (không khoảng trắng)
         def sort_adjacent_citations(m):
-            nums = sorted(list(set(int(x) for x in re.findall(r'\[(\d+)\]', m.group(0)))))
+            nums = sorted({int(x) for x in re.findall(r'\[(\d+)\]', m.group(0))})
             return ",".join(f"[{n}]" for n in nums)
 
-        text = re.sub(r'\[\d+\](?:\s*,\s*\[\d+\])+', sort_adjacent_citations, text)
-
-        # 4. Standalone citation @key
-        def repl_standalone_cite(m):
-            k = m.group(1)
-            if k in self.citation_map:
-                return f"[{self.citation_map[k]}]"
-            return m.group(0)
-
-        text = re.sub(r'(?<!\w)@([\w:-]+)', repl_standalone_cite, text)
-
-        return text
+        return re.sub(r'\[\d+\](?:\s*,\s*\[\d+\])+', sort_adjacent_citations, text)

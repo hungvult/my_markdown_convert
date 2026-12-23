@@ -14,11 +14,14 @@ Dự án được phân tách theo nguyên lý **Separation of Concerns**: mã n
 my_markdown_convert/
 ├── md2docx/                      # Mã nguồn công cụ lõi
 │   ├── config.py                 # Cấu hình lề A4, font Times New Roman, khoảng cách đoạn
-│   ├── parser.py                 # AST Parser & bộ lọc comment HTML đa tầng
+│   ├── parser.py                 # Lọc comment HTML đa tầng, luật markdown-it cho công thức & chú thích bảng
+│   ├── blocks.py                 # Chuyển token Markdown thành cây khối (đoạn, danh sách, bảng, hình, code...)
+│   ├── bibtex.py                 # Trình đọc tệp BibTeX
 │   ├── indexer.py                # Đánh số phân cấp tĩnh 2-pass và resolve tham chiếu chéo
 │   ├── cover_generator.py        # Sinh Trang bìa & Phụ bìa chuẩn Phụ lục 1 (khung viền đôi)
 │   ├── section_manager.py        # Quản lý 3 Section OOXML (Bìa, Front Matter, Body có Header)
 │   ├── docx_builder.py           # Dựng tài liệu DOCX, bảng biểu, hình ảnh, công thức
+│   ├── pdf_converter.py          # Cập nhật Mục lục và xuất PDF qua LibreOffice
 │   ├── cli.py                    # Giao diện dòng lệnh CLI (tự động nhận diện project root)
 │   └── assets/                   # Tài nguyên dự phòng của engine
 │       └── logo.jpg              # Logo trường chuẩn
@@ -37,6 +40,8 @@ my_markdown_convert/
 │       └── assets/               # Hình ảnh, sơ đồ cục bộ
 │           └── logo.jpg
 │
+├── tests/                        # Kiểm thử tự động (pytest)
+│
 ├── out/                          # Thư mục chứa sản phẩm đầu ra (Được gitignore)
 │   ├── single_file/
 │   │   ├── output.docx
@@ -47,6 +52,7 @@ my_markdown_convert/
 │
 ├── build.sh                      # Script biên dịch tự động 1 lệnh
 ├── requirements.txt              # Danh sách thư viện phụ thuộc
+├── requirements-dev.txt          # Thêm thư viện để chạy kiểm thử
 └── README.md                     # Tài liệu hướng dẫn sử dụng
 ```
 
@@ -68,6 +74,21 @@ python3 -m venv .venv
 ./.venv/bin/pip install -r requirements.txt
 ```
 
+Để xuất PDF cần thêm LibreOffice. Trên Ubuntu/Debian:
+
+```bash
+sudo apt install libreoffice-writer libreoffice-math python3-uno
+```
+
+> **Quan trọng**: Thiếu `libreoffice-math` thì mọi công thức trong PDF sẽ bị trống. Công cụ sẽ cảnh báo khi gặp trường hợp này và giữ nguyên công thức trong file DOCX.
+
+Chạy kiểm thử sau khi sửa mã nguồn:
+
+```bash
+./.venv/bin/pip install -r requirements-dev.txt
+./.venv/bin/python -m pytest
+```
+
 ---
 
 ## 3. Hướng dẫn sử dụng
@@ -86,11 +107,17 @@ Script `build.sh` cung cấp các cấu hình thực thi sẵn sàng:
 # 3. Biên dịch cả 2 giải pháp:
 ./build.sh all
 
-# 4. Dọn dẹp toàn bộ file sinh ra trong out/:
+# 4. Biên dịch tài liệu của riêng bạn (file .md hoặc thư mục):
+./build.sh my_doc/ out/my_doc.docx
+
+# 5. Dọn dẹp toàn bộ file sinh ra trong out/:
 ./build.sh clean
+
+# 6. Xem hướng dẫn:
+./build.sh --help
 ```
 
-> **Ghi chú**: Nếu hệ thống có cài đặt `libreoffice`, script sẽ tự động tạo song song cả file `.docx` và file `.pdf`.
+> **Ghi chú**: Nếu hệ thống có cài đặt `libreoffice`, script sẽ tự động tạo song song cả file `.docx` và file `.pdf`. Nếu không, chỉ có file `.docx` được tạo.
 
 ### 3.2. Chạy trực tiếp qua CLI Python
 
@@ -101,7 +128,25 @@ python -m md2docx.cli build templates/multi_chapter -o out/multi_chapter/output.
 
 # Tùy biến chỉ định config và bib riêng biệt
 python -m md2docx.cli build my_doc/ -o out/custom.docx -c my_doc/thesis.yaml -b my_doc/refs.bib
+
+# Thêm --pdf để cập nhật Mục lục và xuất PDF
+python -m md2docx.cli build my_doc/ -o out/custom.docx --pdf
 ```
+
+Các tệp chương được ghép theo thứ tự số tự nhiên (`2_xxx.md` đứng trước `10_xxx.md`); `README.md` được bỏ qua.
+
+### 3.3. Đọc cảnh báo khi biên dịch
+
+Công cụ không dừng lại vì lỗi nhỏ mà in dòng `[CẢNH BÁO]` để bạn sửa. Nên xử lý hết cảnh báo trước khi nộp bài:
+
+| Cảnh báo | Cách xử lý |
+| :--- | :--- |
+| Tham chiếu `@...` không giải được | Sai chính tả nhãn, hoặc thiếu khóa trong `references.bib` |
+| Nhãn bị trùng | Hai hình / bảng / công thức dùng chung một `{#id}` |
+| Không tìm thấy / không đọc được ảnh | Kiểm tra đường dẫn; Word không nhận SVG và WebP, hãy đổi sang PNG |
+| Không chuyển được công thức | LaTeX sai cú pháp; mã LaTeX được giữ nguyên trong bài |
+| Comment HTML thiếu dấu đóng `-->` | Toàn bộ nội dung phía sau trong tệp bị bỏ qua, cần đóng comment |
+| Trang bìa đang dùng thông tin mẫu | Khai báo `de_tai`, `thong_tin` trong `thesis.yaml` hoặc frontmatter |
 
 ---
 
@@ -114,6 +159,7 @@ python -m md2docx.cli build my_doc/ -o out/custom.docx -c my_doc/thesis.yaml -b 
   - Các tiêu đề Chương tự động được gán tiền tố `CHƯƠNG X.` và chuyển sang Section 3.
 - `## Tên mục`: Heading 2. Tự động đánh số `X.Y.` (ví dụ: `1.1.`), căn trái, in đậm 16pt.
 - `### Tên tiểu mục`: Heading 3. Tự động đánh số `X.Y.Z.` (ví dụ: `1.1.1.`), căn trái, in đậm 14pt.
+- `#### Tên ý`: Không đánh số, in đậm nghiêng 13pt, không vào Mục lục.
 
 ### 4.2. Hình ảnh (Figures)
 
@@ -123,16 +169,18 @@ Cú pháp đặt trong văn bản:
 ![Sơ đồ kiến trúc tổng quan của hệ thống](assets/architecture.png){#fig:arch}
 ```
 
-- Ảnh được căn giữa trang, tự động giới hạn độ rộng vừa lề giấy (14.5cm).
+- Ảnh được căn giữa trang, rộng 14.5cm và không cao quá một trang.
+- Tùy chỉnh độ rộng: `{#fig:arch width=8cm}` hoặc `{#fig:arch width=60%}` (phần trăm bề rộng vùng chữ).
 - Tiêu đề tự động đặt **PHÍA DƯỚI** ảnh theo định dạng:
   `Hình X.Y. Sơ đồ kiến trúc tổng quan của hệ thống`.
 
 ### 4.3. Bảng biểu (Tables)
 
-Cú pháp đặt nhãn chú thích ngay trước bảng:
+Đặt dòng chú thích bắt đầu bằng dấu hai chấm ngay trước (hoặc ngay sau) bảng:
 
 ```markdown
-<!--TABLE_CAPTION: Bảng thông tin tài khoản người dùng | tbl:users-->
+: Bảng thông tin tài khoản người dùng {#tbl:users}
+
 | Tên trường | Kiểu dữ liệu | Mô tả |
 | :--- | :--- | :--- |
 | id | BIGINT | Khóa chính |
@@ -142,15 +190,23 @@ Cú pháp đặt nhãn chú thích ngay trước bảng:
 - Tiêu đề tự động đặt **PHÍA TRÊN** bảng theo định dạng:
   `Bảng X.Y. Bảng thông tin tài khoản người dùng`.
 - Các bảng không gắn chú thích (như Bảng danh mục từ viết tắt) sẽ không bị đánh số thứ tự.
+- Căn lề cột theo cú pháp Markdown: `:---` trái, `:---:` giữa, `---:` phải.
+- Bảng cần gộp ô dùng thẻ HTML `<table>` với `rowspan` / `colspan`.
+- Cú pháp cũ `<!--TABLE_CAPTION: Tên bảng | tbl:users-->` vẫn được chấp nhận.
 
 ### 4.4. Công thức toán học (Equations)
 
 ```markdown
-<!--MATH_BLOCK: H(s) = -\sum_{i=1}^{n} p_i \log_2(p_i) | eq:entropy-->
+$$
+H(s) = -\sum_{i=1}^{n} p_i \log_2(p_i)
+$$ {#eq:entropy}
 ```
 
 - Công thức căn giữa trang.
 - Nhãn số phương trình dạng `(X.Y)` tự động đặt sát lề phải.
+- Cũng nhận `\[ ... \]` và `\begin{equation} ... \end{equation}` (hoặc `align`, `gather`) đứng riêng.
+- Có thể đặt nhãn bằng `\tag{eq:entropy}` bên trong khối. Cú pháp cũ `<!--MATH_BLOCK: ... | eq:entropy-->` vẫn được chấp nhận.
+- Công thức nội dòng: `$E = mc^2$`. Số tiền như `$5 và $10` không bị hiểu nhầm; nếu cần chắc chắn hãy viết `\$5`.
 
 ### 4.5. Tham chiếu chéo (Cross-references)
 
@@ -159,6 +215,7 @@ Trong nội dung đoạn văn, sử dụng cú pháp:
 - `[@fig:arch]` hoặc `[Hình @fig:arch]` → Biên dịch thành `Hình 2.1`
 - `[@tbl:users]` hoặc `[Bảng @tbl:users]` → Biên dịch thành `Bảng 2.1`
 - `[@eq:entropy]` → Biên dịch thành `(3.1)`
+- Viết không có ngoặc vuông cũng được: `Hình @fig:arch` → `Hình 2.1`
 
 ### 4.6. Trích dẫn tài liệu tham khảo (BibTeX)
 
@@ -171,11 +228,20 @@ Tích hợp trực tiếp với cơ sở dữ liệu `references.bib` và extens
   ```
 - **Cú pháp trích dẫn trong bài**:
   - Trích dẫn đơn: `[@fowler2018]` hoặc `@fowler2018` → Biên dịch thành `[1]`
+  - Trích dẫn kèm vị trí: `[@fowler2018, tr. 15]` → `[1, tr. 15]`
   - Trích dẫn nhiều tài liệu: `[@fowler2018; @bogddt2021]` hoặc `[@fowler2018], [@bogddt2021]` → Tự động chuẩn hóa và sắp xếp tăng dần không khoảng trắng: `[1],[2]`
 - **Tự động sinh danh mục**:
   Tại mục `# TÀI LIỆU THAM KHẢO`, tool tự động kết xuất danh sách theo đúng thứ tự xuất hiện trong bài viết và chuẩn hóa theo quy chế ĐATN.
 
-### 4.7. Chú thích tài liệu và Prompt cho AI (HTML Comments)
+### 4.7. Danh sách, mã nguồn và định dạng chữ
+
+- Danh sách `-` và `1.` (kể cả lồng nhau) thành danh sách thật của Word. Ký hiệu từng cấp chỉnh trong `config.py` (`LIST_BULLETS`).
+- Khối mã nguồn đặt giữa hai dòng ` ``` ` được in bằng phông Courier New trên nền xám, giữ nguyên từng ký tự.
+- Định dạng chữ: `**đậm**`, `_nghiêng_`, `~~gạch~~`, `` `mã` ``, `H<sub>2</sub>O`, `x<sup>2</sup>`, `[liên kết](https://...)`.
+- Sang trang thủ công: viết `\newpage` trên một dòng riêng.
+- Chưa hỗ trợ chú thích chân trang (`[^1]`): công cụ cảnh báo và in nguyên văn.
+
+### 4.8. Chú thích tài liệu và Prompt cho AI (HTML Comments)
 
 Toàn bộ nội dung đặt trong các thẻ comment HTML:
 
@@ -196,7 +262,7 @@ Toàn bộ khối comment này sẽ được bộ lọc loại bỏ hoàn toàn,
 | :--- | :--- | :--- |
 | **Khổ giấy & Lề** | A4; Trên: 2.5cm, Dưới: 2.5cm, Trái: 3.0cm, Phải: 2.0cm | Thiết lập đơn vị dxa: Top/Bottom 1417, Left 1701, Right 1134 |
 | **Số trang** | Căn giữa, **phía trên đầu trang** | Header (Top Center): Thẻ OOXML `<w:fldSimple w:instr="PAGE"/>` |
-| **Khởi tạo số trang** | Bắt đầu từ 1 tại phần Mở đầu / Chương 1 | Section 3 cấu hình `<w:pgNumType w:start="1"/>` |
+| **Khởi tạo số trang** | Bắt đầu từ 1 tại phần đầu tài liệu (Lời cảm ơn), liên tục đến hết | Section 2 cấu hình `<w:pgNumType w:start="1"/>`, Section 3 đánh số tiếp |
 | **Trang bìa** | Mẫu Phụ lục 1 có khung viền đôi | Section 1 áp dụng `<w:pgBorders w:val="double"/>`, không có Header/Footer |
 | **Đoạn văn (Body)** | Times New Roman 13pt, căn đều hai bên, dãn dòng 1.2, thụt lề 1cm | `w:jc="both"`, `w:line="288"`, `w:firstLine="567"` |
 | **Mục lục & Danh mục** | Tự động cập nhật | Nhúng trường Word `TOC` và tự động sinh bảng danh mục Hình/Bảng tĩnh |

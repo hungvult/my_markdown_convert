@@ -10,13 +10,17 @@ import argparse
 import re
 import yaml
 from pathlib import Path
-from bs4 import BeautifulSoup
+from typing import Callable
 
-from .parser import MarkdownDocParser
+from .blocks import BlockBuilder, Equation, Figure, Heading, Paragraph, Table, walk
+from .parser import MarkdownDocParser, plain_text
 from .indexer import DocIndexer
 from .docx_builder import DocxReportBuilder
 
-def parse_args():
+class BuildError(Exception):
+    """Lỗi do dữ liệu đầu vào, hiển thị cho người dùng dưới dạng một dòng thông báo"""
+
+def create_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Chuyển đổi Markdown sang DOCX chuẩn Đồ án tốt nghiệp")
     subparsers = parser.add_subparsers(dest="command", help="Lệnh thực thi")
 
@@ -25,8 +29,9 @@ def parse_args():
     build_cmd.add_argument("-o", "--output", default="out/Bao_Cao_Tot_Nghiep.docx", help="Tên file DOCX đầu ra")
     build_cmd.add_argument("-c", "--config", default="", help="Đường dẫn file cấu hình metadata YAML (tự nhận diện nếu để trống)")
     build_cmd.add_argument("-b", "--bib", default="", help="Đường dẫn file BibTeX references.bib (tự nhận diện nếu để trống)")
+    build_cmd.add_argument("--pdf", action="store_true", help="Cập nhật Mục lục và xuất thêm file PDF (cần LibreOffice)")
 
-    return parser.parse_args()
+    return parser
 
 def find_project_root(input_path: str) -> Path:
     """Xác định thư mục gốc của bộ tài liệu (nơi chứa thesis.yaml, references.bib, assets/)"""
@@ -42,35 +47,27 @@ def find_project_root(input_path: str) -> Path:
         return p
     return p
 
+def natural_key(path: Path) -> list:
+    """Sắp xếp tự nhiên: 2_b.md đứng trước 10_c.md"""
+    return [(0, int(part), "") if part.isdigit() else (1, 0, part) for part in re.split(r'(\d+)', path.name) if part]
+
 def collect_markdown_files(input_path: str) -> list[str]:
     """Thu thập danh sách các file Markdown theo thứ tự tên"""
     path = Path(input_path).resolve()
     if path.is_file():
         return [str(path)]
-    elif path.is_dir():
-        # Ưu tiên 1: Thư mục con 'chapters'
-        chapters_dir = path / "chapters"
-        if chapters_dir.is_dir():
-            files = sorted([str(f) for f in chapters_dir.glob("*.md") if not f.name.startswith(".")])
-            if files:
-                return files
-
-        # Ưu tiên 2: Các file .md ngay tại thư mục chỉ định
-        files = sorted([str(f) for f in path.glob("*.md") if not f.name.startswith(".")])
+    if not path.is_dir():
+        raise BuildError(f"Không tìm thấy đường dẫn: {input_path}")
+    # Ưu tiên thư mục con 'chapters', sau đó đến các file .md ngay tại thư mục chỉ định
+    for folder in (path / "chapters", path):
+        files = sorted((f for f in folder.glob("*.md") if not f.name.startswith(".")), key=natural_key)
+        # README chỉ là ghi chú của thư mục, trừ khi nó là tệp duy nhất
+        files = [f for f in files if f.stem.lower() != "readme"] or files
         if files:
-            return files
+            return [str(f) for f in files]
+    return []
 
-        # Ưu tiên 3: File content.md hoặc template.md
-        for candidate in ["content.md", "template.md"]:
-            cand_path = path / candidate
-            if cand_path.exists():
-                return [str(cand_path)]
-
-        return []
-    else:
-        raise FileNotFoundError(f"Không tìm thấy đường dẫn: {input_path}")
-
-def load_metadata(config_path: str, frontmatter_meta: dict) -> dict:
+def load_metadata(config_path: str, frontmatter_meta: dict, warn: Callable[[str], None] = print) -> dict:
     """Hợp nhất và chuẩn hóa metadata từ file config và frontmatter"""
     meta = {
         "don_vi": [
@@ -89,20 +86,30 @@ def load_metadata(config_path: str, frontmatter_meta: dict) -> dict:
     raw_cfg = {}
     if config_path and os.path.exists(config_path):
         try:
-            with open(config_path, "r", encoding="utf-8") as f:
-                raw_cfg = yaml.safe_load(f) or {}
-        except Exception as e:
-            print(f"[CẢNH BÁO] Không đọc được file cấu hình {config_path}: {e}")
+            text = Path(config_path).read_text(encoding="utf-8")
+            raw_cfg = yaml.safe_load(MarkdownDocParser.normalize_source(text)) or {}
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
+            raise BuildError(f"Không đọc được file cấu hình {config_path}: {e}")
+        if not isinstance(raw_cfg, dict):
+            raise BuildError(f"File cấu hình {config_path} phải ở dạng 'khóa: giá trị'.")
 
     # Frontmatter có độ ưu tiên cao hơn
     if frontmatter_meta:
         raw_cfg.update(frontmatter_meta)
+    # Khóa để trống trong YAML (giá trị null) coi như không khai báo
+    raw_cfg = {k: v for k, v in raw_cfg.items() if v is not None}
+
+    # Bìa sẽ dùng dữ liệu mẫu nếu thiếu các trường này, người dùng cần được biết trước khi nộp bài
+    if not raw_cfg.get("de_tai"):
+        warn("Chưa khai báo 'de_tai' trong thesis.yaml hoặc frontmatter, trang bìa đang dùng tên đề tài mẫu.")
+    if not any(k in raw_cfg for k in ("thong_tin", "gvhd", "sinh_vien", "svth", "mssv")):
+        warn("Chưa khai báo 'thong_tin' (giảng viên, sinh viên), trang bìa đang dùng thông tin mẫu.")
 
     # 1. Chuẩn hóa don_vi
     if "don_vi" in raw_cfg:
         dv = raw_cfg["don_vi"]
         if isinstance(dv, list):
-            meta["don_vi"] = [str(x).strip() for x in dv if str(x).strip()]
+            meta["don_vi"] = [str(x).strip() for x in dv if str(x or "").strip()]
         elif isinstance(dv, str) and dv.strip():
             meta["don_vi"] = [dv.strip()]
     elif "truong" in raw_cfg or "khoa" in raw_cfg:
@@ -128,7 +135,7 @@ def load_metadata(config_path: str, frontmatter_meta: dict) -> dict:
     if "de_tai" in raw_cfg:
         dt = raw_cfg["de_tai"]
         if isinstance(dt, list):
-            meta["de_tai"] = [str(x).strip() for x in dt if str(x).strip()]
+            meta["de_tai"] = [str(x).strip() for x in dt if str(x or "").strip()]
         elif isinstance(dt, str):
             lines = [line.strip() for line in dt.splitlines() if line.strip()]
             meta["de_tai"] = lines if lines else [dt.strip()]
@@ -211,306 +218,137 @@ def load_metadata(config_path: str, frontmatter_meta: dict) -> dict:
 
     return meta
 
-def run_pipeline(input_path: str, output_docx: str, config_path: str = "", bib_path: str = ""):
+def find_first(*candidates: Path) -> str:
+    """Đường dẫn tồn tại đầu tiên trong danh sách, hoặc chuỗi rỗng"""
+    return next((str(c) for c in candidates if c.is_file()), "")
+
+def read_sources(md_files: list[str], parser: MarkdownDocParser) -> tuple[dict, list]:
     """
-    Quy trình biên dịch 2-pass:
-    1. Parse Markdown và thu thập tokens.
+    Đọc các tệp Markdown, trả về (frontmatter của tệp đầu tiên, cây khối của toàn tài liệu).
+    Mỗi tệp được phân tích độc lập để lỗi quên đóng code / comment không lan sang chương sau.
+    """
+    frontmatter: dict = {}
+    blocks: list = []
+    for idx, fpath in enumerate(md_files):
+        try:
+            text = Path(fpath).read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise BuildError(f"Tệp {fpath} không phải mã hóa UTF-8. Hãy lưu lại tệp với mã hóa UTF-8.")
+        meta, content = parser.extract_frontmatter(parser.normalize_source(text))
+        if idx == 0:
+            frontmatter = meta
+        tokens = parser.parse_to_tokens(parser.clean_source(content, Path(fpath).name))
+        blocks += BlockBuilder(parser).build(tokens)
+    return frontmatter, blocks
+
+def resolve_logo(metadata: dict, project_root: Path, input_path: str, warn: Callable[[str], None]):
+    """Tìm logo theo cấu hình, dùng logo mặc định của engine nếu không có"""
+    logo = metadata.get("logo_path", "assets/logo.jpg")
+    default = Path(__file__).parent / "assets" / "logo.jpg"
+    found = find_first(project_root / logo, project_root / "assets" / Path(logo).name, Path(input_path).parent / logo)
+    if not found and logo != "assets/logo.jpg":
+        warn(f"Không tìm thấy logo '{logo}', dùng logo mặc định.")
+    metadata["logo_path"] = found or str(default)
+
+def index_blocks(blocks: list, indexer: DocIndexer, parser: MarkdownDocParser):
+    """Pass 1: đánh số Chương, Mục, Hình, Bảng, Công thức và trích dẫn theo thứ tự xuất hiện"""
+    for block in walk(blocks):
+        if isinstance(block, Heading):
+            attrs = re.search(r'\s*\{[^{}]+\}\s*$', block.raw)
+            title = block.raw[:attrs.start()] if attrs else block.raw
+            children = parser.parse_inline(title)
+            indexer.scan_citations(children)
+            plain = indexer.resolve_citations(plain_text(children))
+            block.info = indexer.register_heading(block.level, plain + (attrs.group() if attrs else ""))
+        elif isinstance(block, Paragraph):
+            indexer.scan_citations(block.children)
+        elif isinstance(block, Figure):
+            indexer.scan_citations(block.caption)
+            block.entry = indexer.register_figure(block.caption, block.fig_id)
+        elif isinstance(block, Table):
+            indexer.scan_citations(block.caption)
+            if block.caption:
+                block.entry = indexer.register_table(block.caption, block.tbl_id)
+            for row in block.rows:
+                for cell in row:
+                    indexer.scan_citations(cell.children)
+        elif isinstance(block, Equation):
+            block.label = indexer.register_equation(block.eq_id)
+
+def run_pipeline(input_path: str, output_docx: str, config_path: str = "", bib_path: str = "") -> int:
+    """
+    Quy trình biên dịch 2-pass, trả về số cảnh báo:
+    1. Parse Markdown thành cây khối.
     2. Pass 1: Indexer đăng ký Heading, Bảng, Hình, Phương trình, Trích dẫn BibTeX.
     3. Pass 2: DocxReportBuilder sinh tài liệu và resolve tham chiếu chéo / trích dẫn.
     """
+    warnings: list[str] = []
+
+    def warn(message: str):
+        if message not in warnings:
+            warnings.append(message)
+            print(f"[CẢNH BÁO] {message}")
+
+    for path, name in ((config_path, "cấu hình"), (bib_path, "BibTeX")):
+        if path and not os.path.isfile(path):
+            raise BuildError(f"Không tìm thấy tệp {name}: {path}")
+
+    if Path(output_docx).suffix.lower() != ".docx":
+        raise BuildError(f"Tệp đầu ra phải có đuôi .docx: {output_docx} (thêm --pdf để xuất kèm PDF cùng tên)")
+
     md_files = collect_markdown_files(input_path)
     if not md_files:
-        print(f"[LỖI] Không có file Markdown nào tại: {input_path}")
-        sys.exit(1)
+        raise BuildError(f"Không có file Markdown nào tại: {input_path}")
 
     project_root = find_project_root(input_path)
     print(f"[*] Gốc dự án tài liệu: {project_root}")
     print(f"[*] Đang thu thập nội dung từ {len(md_files)} tệp Markdown...")
-    raw_text_parts = []
-    first_frontmatter = {}
+    parser = MarkdownDocParser(warn)
+    frontmatter, blocks = read_sources(md_files, parser)
 
-    parser = MarkdownDocParser()
-
-    for idx, fpath in enumerate(md_files):
-        with open(fpath, "r", encoding="utf-8") as f:
-            content = f.read()
-            if idx == 0:
-                first_frontmatter, content = parser.extract_frontmatter(content)
-            else:
-                _, content = parser.extract_frontmatter(content)
-            raw_text_parts.append(content)
-
-    full_markdown_text = "\n\n".join(raw_text_parts)
-
-    # Tự động dò file config nếu không truyền
-    if not config_path:
-        for cand in [
-            project_root / "thesis.yaml",
-            Path(input_path).parent / "thesis.yaml",
-            Path("thesis.yaml")
-        ]:
-            if cand.exists():
-                config_path = str(cand)
-                break
-
-    # Metadata
-    metadata = load_metadata(config_path, first_frontmatter)
-
-    # Tự động nhận diện đường dẫn logo
-    logo_val = metadata.get("logo_path", "assets/logo.jpg")
-    if not os.path.isabs(logo_val):
-        for cand in [
-            project_root / logo_val,
-            project_root / "assets" / Path(logo_val).name,
-            Path(input_path).parent / logo_val,
-            Path(__file__).parent / "assets" / "logo.jpg"
-        ]:
-            if cand.exists():
-                metadata["logo_path"] = str(cand)
-                break
-
-    # Tokens
-    tokens = parser.parse_to_tokens(full_markdown_text)
-
-    # PASS 1: Indexing & Cataloging
-    print("[*] Thực hiện Pass 1: Định chỉ mục, đánh số phân cấp cho Chương, Bảng, Hình, Công thức, Trích dẫn...")
-    indexer = DocIndexer()
-
-    # Tự động dò cơ sở dữ liệu BibTeX nếu không truyền
-    if not bib_path:
-        for cand in [
-            project_root / "references.bib",
-            Path(input_path).parent / "references.bib",
-            Path("references.bib")
-        ]:
-            if cand.exists():
-                bib_path = str(cand)
-                break
-
-    if bib_path and os.path.exists(bib_path):
+    # Metadata, logo và cơ sở dữ liệu BibTeX (tự động dò nếu không truyền)
+    input_dir = Path(input_path).parent
+    config_path = config_path or find_first(project_root / "thesis.yaml", input_dir / "thesis.yaml", Path("thesis.yaml"))
+    metadata = load_metadata(config_path, frontmatter, warn)
+    resolve_logo(metadata, project_root, input_path, warn)
+    indexer = DocIndexer(warn)
+    bib_path = bib_path or find_first(project_root / "references.bib", input_dir / "references.bib", Path("references.bib"))
+    if bib_path:
         print(f"[*] Đang nạp cơ sở dữ liệu trích dẫn BibTeX: {bib_path}")
         indexer.load_bibtex(bib_path)
 
-    # Phân tích sơ bộ để index
-    i = 0
-    token_count = len(tokens)
-    heading_registrations = {} # token_index -> info
-    table_registrations = {}   # table_open_index -> (caption_text, tbl_id, full_caption)
-    figure_registrations = {}  # inline_img_index -> (full_caption, img_path)
-    equation_registrations = {}# math_block_index -> (formula, eq_label)
-
-    current_table_caption = None
-    current_table_id = None
-
-    while i < token_count:
-        t = tokens[i]
-
-        # Bắt caption bảng từ comment marker
-        if t.type == "html_block" and "<!--TABLE_CAPTION:" in t.content:
-            m = re.search(r'<!--TABLE_CAPTION:\s*(.*?)\s*\|\s*(tbl:[\w-]+)?-->', t.content)
-            if m:
-                current_table_caption = m.group(1).strip()
-                current_table_id = m.group(2).strip() if m.group(2) else None
-            i += 1
-            continue
-
-        # Bắt công thức toán từ marker
-        if t.type == "html_block" and "<!--MATH_BLOCK:" in t.content:
-            m = re.search(r'<!--MATH_BLOCK:\s*(.*?)\s*\|\s*(eq:[\w-]+)?-->', t.content, re.DOTALL)
-            if m:
-                formula = m.group(1).strip()
-                eq_id = m.group(2).strip() if m.group(2) else None
-                eq_label = indexer.register_equation(eq_id)
-                equation_registrations[i] = (formula, eq_label)
-            i += 1
-            continue
-
-        # Bắt bảng HTML từ html_block
-        if t.type == "html_block" and "<table" in t.content.lower():
-            soup = BeautifulSoup(t.content, "html.parser")
-            table_tag = soup.find("table")
-            if table_tag:
-                cap = current_table_caption or ""
-                tbl_id = current_table_id
-
-                # Nếu chưa có caption, kiểm tra thẻ <caption> bên trong <table>
-                if not cap:
-                    caption_tag = table_tag.find("caption")
-                    if caption_tag:
-                        raw_caption = caption_tag.get_text(strip=True)
-                        m_id = re.search(r'\{#(tbl:[\w-]+)\}', raw_caption)
-                        if m_id:
-                            tbl_id = m_id.group(1).strip()
-                            cap = re.sub(r'\{#tbl:[\w-]+\}', '', raw_caption).strip()
-                        else:
-                            cap = raw_caption
-
-                if cap.strip():
-                    label, full_cap = indexer.register_table(cap, tbl_id)
-                    table_registrations[i] = (cap, tbl_id, full_cap, "html", str(table_tag))
-                else:
-                    table_registrations[i] = ("", None, "", "html", str(table_tag))
-
-                current_table_caption = None
-                current_table_id = None
-                i += 1
-                continue
-
-        # Bắt tiêu đề
-        if t.type == "heading_open":
-            level = int(t.tag[1]) # 'h1' -> 1
-            title_text = MarkdownDocParser.clean_inline_breaks(tokens[i+1].content) if (i+1 < token_count and tokens[i+1].type == "inline") else ""
-            h_info = indexer.register_heading(level, title_text)
-            heading_registrations[i] = h_info
-            i += 2
-            continue
-
-        # Bắt bảng Markdown
-        if t.type == "table_open":
-            cap = current_table_caption or ""
-            tbl_id = current_table_id
-            if cap.strip():
-                label, full_cap = indexer.register_table(cap, tbl_id)
-                table_registrations[i] = (cap, tbl_id, full_cap, "markdown", None)
-            else:
-                table_registrations[i] = ("", None, "", "markdown", None)
-            current_table_caption = None
-            current_table_id = None
-            i += 1
-            continue
-
-        # Bắt ảnh trong inline token & quét trích dẫn
-        if t.type == "inline":
-            # Quét các khóa trích dẫn BibTeX (@citekey)
-            indexer.scan_citations(t.content)
-
-            # Kiểm tra cú pháp ![Caption](path){#fig:id}
-            img_pattern = r'!\[(.*?)\]\((.*?)\)(?:\{#(fig:[\w-]+)\})?'
-            for match in re.finditer(img_pattern, t.content):
-                caption = match.group(1).strip()
-                img_path = match.group(2).strip()
-                fig_id = match.group(3).strip() if match.group(3) else None
-                label, full_cap = indexer.register_figure(caption, fig_id)
-                figure_registrations[i] = (full_cap, img_path)
-
-        i += 1
-
-    # Kiểm toán cấu trúc tài liệu sau Pass 1
+    print("[*] Thực hiện Pass 1: Định chỉ mục, đánh số phân cấp cho Chương, Bảng, Hình, Công thức, Trích dẫn...")
+    index_blocks(blocks, indexer, parser)
     indexer.audit_document()
 
-    # PASS 2: Dựng tài liệu và resolve tham chiếu chéo
     print("[*] Thực hiện Pass 2: Dựng tài liệu DOCX và resolve tham chiếu chéo / trích dẫn...")
     builder = DocxReportBuilder(metadata=metadata, indexer=indexer, base_dir=str(project_root))
     builder.initialize_document()
+    builder.render_blocks(blocks)
 
-    in_bib_section = False
-    i = 0
-    while i < token_count:
-        t = tokens[i]
+    try:
+        builder.save(output_docx)
+    except OSError as e:
+        raise BuildError(f"Không ghi được tệp {output_docx} ({e.strerror}). Hãy đóng tệp nếu đang mở trong Word rồi thử lại.")
+    summary = f" (có {len(warnings)} cảnh báo, xem phía trên)" if warnings else ""
+    print(f"[THÀNH CÔNG] Đã tạo file: {output_docx}{summary}")
+    return len(warnings)
 
-        # 1. Heading
-        if t.type == "heading_open":
-            level = int(t.tag[1])
-            info = heading_registrations.get(i, {"level": level, "display": tokens[i+1].content})
-            builder.render_heading(level, info)
-
-            # Tự động kết xuất danh mục tài liệu tham khảo nếu có trích dẫn BibTeX
-            if level == 1 and info.get("is_references"):
-                in_bib_section = True
-                if indexer.cited_entries:
-                    for c_idx, entry in enumerate(indexer.cited_entries):
-                        formatted = f"[{c_idx + 1}] " + indexer.format_bibliography_entry(entry, c_idx + 1)
-                        builder.render_paragraph(formatted)
-            else:
-                if level == 1:
-                    in_bib_section = False
-
-            i += 3 # open, inline, close
-            continue
-
-        # 2. Equation Block
-        if t.type == "html_block" and i in equation_registrations:
-            formula, eq_label = equation_registrations[i]
-            builder.render_equation(formula, eq_label)
-            i += 1
-            continue
-
-        # 2b. HTML Table
-        if t.type == "html_block" and i in table_registrations:
-            reg = table_registrations[i]
-            if len(reg) >= 5 and reg[3] == "html":
-                _, _, full_cap, _, table_html = reg
-                builder.render_html_table(table_html, full_cap)
-                i += 1
-                continue
-
-        # 3. Figure
-        if t.type == "paragraph_open" and (i+1 < token_count) and (i+1 in figure_registrations):
-            full_cap, img_path = figure_registrations[i+1]
-            builder.render_figure(img_path, full_cap)
-            i += 3 # p_open, inline, p_close
-            continue
-
-        # 4. Table Markdown
-        if t.type == "table_open":
-            reg = table_registrations.get(i, ("", None, ""))
-            full_cap = reg[2] if len(reg) >= 3 else ""
-            # Thu thập hàng của bảng
-            rows = []
-            current_row = []
-            i += 1
-            while i < token_count and tokens[i].type != "table_close":
-                tok = tokens[i]
-                if tok.type in ("th_open", "td_open"):
-                    cell_text = MarkdownDocParser.clean_inline_breaks(tokens[i+1].content) if (i+1 < token_count and tokens[i+1].type == "inline") else ""
-                    current_row.append(cell_text)
-                    i += 2
-                elif tok.type in ("tr_close",):
-                    if current_row:
-                        rows.append(current_row)
-                        current_row = []
-                    i += 1
-                else:
-                    i += 1
-
-            builder.render_table(rows, full_cap)
-            i += 1 # bỏ qua table_close
-            continue
-
-        # Bỏ qua list mẫu thủ công nếu đã tự động sinh danh mục tài liệu tham khảo từ BibTeX
-        if in_bib_section and indexer.cited_entries and t.type in ("ordered_list_open", "bullet_list_open"):
-            list_close_type = "ordered_list_close" if t.type == "ordered_list_open" else "bullet_list_close"
-            while i < token_count and tokens[i].type != list_close_type:
-                i += 1
-            i += 1
-            continue
-
-        # 5. Regular Paragraph
-        if t.type == "paragraph_open":
-            p_text = MarkdownDocParser.clean_inline_breaks(tokens[i+1].content) if (i+1 < token_count and tokens[i+1].type == "inline") else ""
-            if p_text.strip():
-                # Bỏ qua nếu là marker HTML
-                if not p_text.startswith("<!--"):
-                    # Nếu đã tự động sinh danh mục BibTeX thì bỏ qua các dòng đánh số mẫu thủ công trong mục tham khảo
-                    if in_bib_section and indexer.cited_entries and re.match(r'^\d+\.\s*', p_text):
-                        pass
-                    else:
-                        builder.render_paragraph(p_text)
-            i += 3
-            continue
-
-        i += 1
-
-    # Lưu kết quả
-    builder.save(output_docx)
-    print(f"[THÀNH CÔNG] Đã tạo file: {output_docx}")
-
-def main():
-    args = parse_args()
-    if args.command == "build":
+def main() -> int:
+    parser = create_arg_parser()
+    args = parser.parse_args()
+    if args.command != "build":
+        parser.print_help()
+        return 2
+    try:
         run_pipeline(args.input_path, args.output, args.config, args.bib)
-    else:
-        print("Sử dụng lệnh: python -m md2docx.cli build <input_path> -o <output.docx>")
+    except BuildError as e:
+        print(f"[LỖI] {e}", file=sys.stderr)
+        return 1
+    if args.pdf:
+        from .pdf_converter import export_pdf
+        return export_pdf(args.output)
+    return 0
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

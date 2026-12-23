@@ -11,6 +11,11 @@ from docx.enum.table import WD_TABLE_ALIGNMENT
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
 from .config import FONT_FAMILY
+from .section_manager import insert_page_borders
+
+# Bề rộng trung bình một ký tự Times New Roman IN HOA, đậm, tính theo cỡ chữ (đo trên bản in)
+_CAPS_CHAR_WIDTH = 0.70
+_TEXT_WIDTH_PT = 453  # 16cm
 
 class CoverGenerator:
     @staticmethod
@@ -24,7 +29,23 @@ class CoverGenerator:
           <w:right w:val="double" w:sz="12" w:space="24" w:color="000000"/>
         </w:pgBorders>
         ''' % nsdecls('w'))
-        section._sectPr.append(borders)
+        insert_page_borders(section._sectPr, borders)
+
+    @staticmethod
+    def _wrapped_lines(lines: list, font_pt: int, char_width: float = _CAPS_CHAR_WIDTH, width_pt: float = _TEXT_WIDTH_PT) -> int:
+        """Ước lượng số dòng thực tế sau khi chữ tự xuống dòng"""
+        per_line = max(1, int(width_pt / (font_pt * char_width)))
+        return sum(max(1, -(-len(str(line)) // per_line)) for line in lines)
+
+    @classmethod
+    def _info_rows(cls, thong_tin: list) -> int:
+        """Số dòng thực tế của bảng thông tin (cột nội dung rộng khoảng 10cm)"""
+        rows = 0
+        for item in thong_tin:
+            vals = item.get("gia_tri", [])
+            vals = vals if isinstance(vals, (list, tuple)) else [vals]
+            rows += cls._wrapped_lines(vals, 13, 0.5, 270) or 1
+        return rows
 
     @classmethod
     def _is_compact_layout(cls, metadata: dict) -> bool:
@@ -36,12 +57,9 @@ class CoverGenerator:
             de_tai_lines = [str(l).strip() for l in de_tai if str(l).strip()]
 
         thong_tin = metadata.get("thong_tin", [])
-        total_rows = 0
-        for item in thong_tin:
-            vals = item.get("gia_tri", [])
-            total_rows += max(1, len(vals) if isinstance(vals, list) else 1)
+        total_rows = cls._info_rows(thong_tin)
 
-        return (total_rows >= 6) or (len(de_tai_lines) >= 2 and total_rows >= 5)
+        return (total_rows >= 6) or (cls._wrapped_lines(de_tai_lines, 18) >= 2 and total_rows >= 5)
 
     @classmethod
     def calculate_footer_space(cls, metadata: dict) -> Pt:
@@ -62,15 +80,12 @@ class CoverGenerator:
         de_tai_lines = de_tai_lines if de_tai_lines else ["TÊN ĐỀ TÀI"]
 
         thong_tin = metadata.get("thong_tin", [])
-        total_rows = 0
-        for item in thong_tin:
-            vals = item.get("gia_tri", [])
-            total_rows += max(1, len(vals) if isinstance(vals, list) else 1)
+        total_rows = cls._info_rows(thong_tin)
 
         is_compact = cls._is_compact_layout(metadata)
 
         # 1. Chiều cao header đơn vị
-        h_header = len(don_vi) * 20 + 16
+        h_header = cls._wrapped_lines(don_vi, 14) * 20 + 16
 
         # 2. Chiều cao logo (hoặc khoảng trống fallback)
         logo_path = metadata.get("logo_path", "")
@@ -91,7 +106,7 @@ class CoverGenerator:
 
         # 4. Chiều cao ĐỀ TÀI
         space_after_detai = 18 if is_compact else 36
-        h_detai = len(de_tai_lines) * 24 + space_after_detai
+        h_detai = cls._wrapped_lines(de_tai_lines, 18) * 24 + space_after_detai
 
         # 5. Chiều cao bảng thông tin
         row_h = 18 if is_compact else 22
