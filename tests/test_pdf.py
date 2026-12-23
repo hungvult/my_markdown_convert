@@ -37,10 +37,10 @@ def test_toc_without_equations(build):
     assert xml.count("1.1. Con") == 2  # trong Mục lục và tại tiêu đề
 
 
-def test_missing_libreoffice_is_not_an_error(monkeypatch, tmp_path, capsys):
+def test_missing_libreoffice_points_to_word(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(pdf, "find_soffice", lambda: None)
-    assert pdf.export_pdf(str(tmp_path / "a.docx")) == 0
-    assert "[CẢNH BÁO]" in capsys.readouterr().out
+    assert pdf.export_pdf(str(tmp_path / "a.docx")) == 1
+    assert "Save As > PDF" in capsys.readouterr().err
 
 
 @pytest.mark.skipif(not pdf.find_soffice(), reason="cần LibreOffice")

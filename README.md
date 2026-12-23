@@ -44,13 +44,12 @@ my_markdown_convert/
 │
 ├── out/                          # Thư mục chứa sản phẩm đầu ra (Được gitignore)
 │   ├── single_file/
-│   │   ├── output.docx
-│   │   └── output.pdf
+│   │   └── output.docx           # Kèm output.pdf nếu thêm --pdf
 │   └── multi_chapter/
-│       ├── output.docx
-│       └── output.pdf
+│       └── output.docx
 │
-├── build.sh                      # Script biên dịch tự động 1 lệnh
+├── build.sh                      # Script biên dịch tự động 1 lệnh (Linux / macOS)
+├── build.bat                     # Script tương đương cho Windows, chỉ tạo DOCX
 ├── requirements.txt              # Danh sách thư viện phụ thuộc
 ├── requirements-dev.txt          # Thêm thư viện để chạy kiểm thử
 └── README.md                     # Tài liệu hướng dẫn sử dụng
@@ -60,12 +59,17 @@ my_markdown_convert/
 
 ## 2. Cài đặt và Môi trường
 
-Hệ thống sử dụng Python 3.10+ với môi trường ảo riêng biệt:
+Chỉ cần Python 3.10+ để tạo file DOCX. Script tự tạo môi trường ảo và cài thư viện trong lần chạy đầu:
 
 ```bash
-# Tự động tạo venv và cài dependencies khi chạy build.sh lần đầu
-./build.sh single
+./build.sh single        # Linux / macOS
 ```
+
+```bat
+build.bat single
+```
+
+(trên Windows; nếu dùng PowerShell thì gõ `.\build.bat single`)
 
 Hoặc cài đặt thủ công:
 
@@ -74,7 +78,7 @@ python3 -m venv .venv
 ./.venv/bin/pip install -r requirements.txt
 ```
 
-Để xuất PDF cần thêm LibreOffice. Trên Ubuntu/Debian:
+**Chỉ khi muốn xuất PDF tự động** (`--pdf`) mới cần thêm LibreOffice. Trên Ubuntu/Debian:
 
 ```bash
 sudo apt install libreoffice-writer libreoffice-math python3-uno
@@ -93,9 +97,9 @@ Chạy kiểm thử sau khi sửa mã nguồn:
 
 ## 3. Hướng dẫn sử dụng
 
-### 3.1. Các lệnh biên dịch nhanh qua `build.sh`
+### 3.1. Các lệnh biên dịch nhanh
 
-Script `build.sh` cung cấp các cấu hình thực thi sẵn sàng:
+Mặc định chỉ tạo file DOCX. Trên Windows, thay `./build.sh` bằng `build.bat`:
 
 ```bash
 # 1. Biên dịch giải pháp File đơn (single_file):
@@ -115,11 +119,20 @@ Script `build.sh` cung cấp các cấu hình thực thi sẵn sàng:
 
 # 6. Xem hướng dẫn:
 ./build.sh --help
+
+# 7. Xuất kèm PDF qua LibreOffice (chỉ build.sh, dùng được với mọi lệnh biên dịch ở trên):
+./build.sh single --pdf
 ```
 
-> **Ghi chú**: Nếu hệ thống có cài đặt `libreoffice`, script sẽ tự động tạo song song cả file `.docx` và file `.pdf`. Nếu không, chỉ có file `.docx` được tạo.
+### 3.2. Hoàn thiện số trang và xuất PDF bằng Word
 
-### 3.2. Chạy trực tiếp qua CLI Python
+Số chương, hình, bảng, công thức và trích dẫn đã được ghi sẵn trong file. Riêng **số trang** trong Mục lục, Danh mục hình và Danh mục bảng chỉ có sau khi Word dàn trang:
+
+1. Mở file DOCX, chọn **Yes** khi Word hỏi cập nhật trường (update fields).
+2. Nếu Word không hỏi: nhấn **Ctrl+A** rồi **F9**, chọn *Update entire table* nếu được hỏi.
+3. Lưu file. Cần PDF thì chọn **File > Save As > PDF**.
+
+### 3.3. Chạy trực tiếp qua CLI Python
 
 ```bash
 # Biên dịch thư mục bất kỳ và chỉ định file xuất ra
@@ -129,13 +142,13 @@ python -m md2docx.cli build templates/multi_chapter -o out/multi_chapter/output.
 # Tùy biến chỉ định config và bib riêng biệt
 python -m md2docx.cli build my_doc/ -o out/custom.docx -c my_doc/thesis.yaml -b my_doc/refs.bib
 
-# Thêm --pdf để cập nhật Mục lục và xuất PDF
+# Thêm --pdf để cập nhật Mục lục và xuất PDF (cần LibreOffice)
 python -m md2docx.cli build my_doc/ -o out/custom.docx --pdf
 ```
 
 Các tệp chương được ghép theo thứ tự số tự nhiên (`2_xxx.md` đứng trước `10_xxx.md`); `README.md` được bỏ qua.
 
-### 3.3. Đọc cảnh báo khi biên dịch
+### 3.4. Đọc cảnh báo khi biên dịch
 
 Công cụ không dừng lại vì lỗi nhỏ mà in dòng `[CẢNH BÁO]` để bạn sửa. Nên xử lý hết cảnh báo trước khi nộp bài:
 

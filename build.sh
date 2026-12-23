@@ -1,5 +1,5 @@
 #!/bin/bash
-# Script biên dịch Markdown sang DOCX và PDF chuẩn ĐATN
+# Script biên dịch Markdown sang DOCX chuẩn ĐATN (thêm --pdf để xuất kèm PDF)
 set -euo pipefail
 
 DIR="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )"
@@ -15,6 +15,9 @@ Sử dụng:
   ./build.sh <đường_dẫn> [output.docx] [config.yaml]
                                          Biên dịch file .md hoặc thư mục bất kỳ
   ./build.sh clean                       Dọn dẹp thư mục out/
+
+Mặc định chỉ tạo DOCX, không cần LibreOffice.
+Thêm --pdf vào lệnh bất kỳ để xuất kèm PDF (cần LibreOffice), ví dụ: ./build.sh single --pdf
 EOF
 }
 
@@ -42,14 +45,30 @@ build_target() {
     if [ -n "$config_path" ]; then echo "Config : $config_path"; fi
     echo "----------------------------------------------------------"
 
-    PYTHONPATH="$DIR" "$PYTHON" -m md2docx.cli build "$input_path" -o "$output_path" --pdf \
-        ${config_path:+-c "$config_path"}
+    PYTHONPATH="$DIR" "$PYTHON" -m md2docx.cli build "$input_path" -o "$output_path" \
+        ${config_path:+-c "$config_path"} $PDF_FLAG
 }
+
+PDF_FLAG=""
+ARGS=()
+for arg in "$@"; do
+    case "$arg" in
+        --pdf) PDF_FLAG="--pdf" ;;
+        -h|--help) usage; exit 0 ;;
+        -*)
+            echo "[LỖI] Tùy chọn không hợp lệ: $arg" >&2
+            usage >&2
+            exit 1
+            ;;
+        *) ARGS+=("$arg") ;;
+    esac
+done
+set -- ${ARGS[@]+"${ARGS[@]}"}
 
 MODE="${1:-all}"
 
 case "$MODE" in
-    -h|--help|help)
+    help)
         usage
         ;;
     clean)

@@ -1,0 +1,3 @@
+# Script phải giữ đúng kiểu xuống dòng của hệ điều hành chạy nó, kể cả khi tải ZIP
+*.sh text eol=lf
+*.bat -text

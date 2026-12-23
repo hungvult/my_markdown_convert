@@ -150,14 +150,13 @@ def _convert(python: str, docx_path: str, pdf_path: str):
 
 def export_pdf(docx_path: str, pdf_path: str | None = None) -> int:
     """
-    Xuất PDF từ DOCX. Trả về mã thoát: 0 nếu thành công hoặc máy không có LibreOffice (PDF là phần tùy chọn),
-    1 nếu có LibreOffice nhưng chuyển đổi thất bại.
+    Xuất PDF từ DOCX. Trả về mã thoát: 0 nếu thành công, 1 nếu không tạo được PDF (DOCX luôn được giữ nguyên).
     """
     pdf_path = pdf_path or str(Path(docx_path).with_suffix(".pdf"))
     if not find_soffice():
-        print("[CẢNH BÁO] Không tìm thấy LibreOffice nên bỏ qua bước xuất PDF. File DOCX vẫn dùng được: "
-              "mở bằng Word và chọn 'Yes' khi được hỏi cập nhật trường để tạo Mục lục.")
-        return 0
+        print("[LỖI] Không tìm thấy LibreOffice nên không xuất được PDF. File DOCX đã tạo vẫn dùng được: mở bằng Word, "
+              "chọn 'Yes' khi được hỏi cập nhật trường, rồi dùng File > Save As > PDF.", file=sys.stderr)
+        return 1
 
     print(f"[*] Đang cập nhật Mục lục và chuyển đổi sang PDF: {pdf_path}...", flush=True)
     try:

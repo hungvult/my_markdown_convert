@@ -334,7 +334,18 @@ def run_pipeline(input_path: str, output_docx: str, config_path: str = "", bib_p
     print(f"[THÀNH CÔNG] Đã tạo file: {output_docx}{summary}")
     return len(warnings)
 
+def print_word_steps(output_docx: str):
+    """Chỉ chương trình dàn trang mới biết số trang, nên bước này do Word thực hiện"""
+    print("[*] Mở file bằng Word và chọn 'Yes' khi được hỏi cập nhật trường để điền số trang cho Mục lục và các danh mục. "
+          "Nếu Word không hỏi, nhấn Ctrl+A rồi F9.")
+    pdf_path = Path(output_docx).with_suffix(".pdf")
+    if pdf_path.exists():
+        print(f"[CẢNH BÁO] {pdf_path} là bản cũ, không khớp với DOCX vừa tạo. Thêm --pdf để xuất lại.")
+
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        # Windows ghi ra tệp / đường ống bằng bảng mã không có chữ Việt: thay ký tự thiếu thay vì dừng giữa chừng
+        stream.reconfigure(errors="replace")
     parser = create_arg_parser()
     args = parser.parse_args()
     if args.command != "build":
@@ -348,6 +359,7 @@ def main() -> int:
     if args.pdf:
         from .pdf_converter import export_pdf
         return export_pdf(args.output)
+    print_word_steps(args.output)
     return 0
 
 if __name__ == "__main__":
