@@ -24,7 +24,9 @@ _COMMENT_EDGE = re.compile(r'<!--|-->')
 _TABLE_MARKER = re.compile(r'\s*TABLE_CAPTION:\s*(.*?)\s*(?:\|\s*(tbl:[\w-]+)?\s*)?\Z', re.DOTALL)
 _MATH_MARKER = re.compile(r'\s*MATH_BLOCK:\s*(.*?)\s*(?:\|\s*(eq:[\w-]+)?\s*)?\Z', re.DOTALL)
 
-_TABLE_LABEL = re.compile(r'\{#(tbl:[\w-]+)\}\Z')
+# Nhãn bảng, có thể kèm thuộc tính khác phía sau: {#tbl:id .wide}
+TABLE_LABEL = r'\{#(tbl:[\w-]+)(?:\s[^{}]*)?\}'
+_TABLE_LABEL = re.compile(TABLE_LABEL + r'\Z')
 _CAPTION_START = re.compile(r'(?::|Table:)[ \t]*(?=\S)')
 # Số bảng tự gõ ('Bảng 2.1.') sẽ được thay bằng số tự động
 _MANUAL_TABLE_NUMBER = re.compile(r'Bảng\s+[\w.]*\d[.:]?\s*', re.IGNORECASE)

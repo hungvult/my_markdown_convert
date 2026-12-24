@@ -148,7 +148,17 @@ python -m md2docx.cli build my_doc/ -o out/custom.docx --pdf
 
 Các tệp chương được ghép theo thứ tự số tự nhiên (`2_xxx.md` đứng trước `10_xxx.md`); `README.md` được bỏ qua.
 
-### 3.4. Đọc cảnh báo khi biên dịch
+### 3.4. Tùy chọn trình bày
+
+Khai báo trong `thesis.yaml` hoặc YAML Frontmatter; bỏ trống thì dùng giá trị mặc định:
+
+| Khóa | Mặc định | Ý nghĩa |
+| :--- | :--- | :--- |
+| `phu_bia` | `true` | `false` để bỏ trang phụ bìa |
+| `toc_depth` | `3` | Số cấp tiêu đề đưa vào Mục lục, từ 1 đến 6 |
+| `chu_thich_bang` | `tren` | `duoi` để đặt chú thích phía dưới bảng |
+
+### 3.5. Đọc cảnh báo khi biên dịch
 
 Công cụ không dừng lại vì lỗi nhỏ mà in dòng `[CẢNH BÁO]` để bạn sửa. Nên xử lý hết cảnh báo trước khi nộp bài:
 
@@ -172,7 +182,10 @@ Công cụ không dừng lại vì lỗi nhỏ mà in dòng `[CẢNH BÁO]` đ�
   - Các tiêu đề Chương tự động được gán tiền tố `CHƯƠNG X.` và chuyển sang Section 3.
 - `## Tên mục`: Heading 2. Tự động đánh số `X.Y.` (ví dụ: `1.1.`), căn trái, in đậm 16pt.
 - `### Tên tiểu mục`: Heading 3. Tự động đánh số `X.Y.Z.` (ví dụ: `1.1.1.`), căn trái, in đậm 14pt.
-- `#### Tên ý`: Không đánh số, in đậm nghiêng 13pt, không vào Mục lục.
+- `#### Tên ý`: Không đánh số, in đậm nghiêng 13pt, chỉ vào Mục lục khi `toc_depth` từ 4 trở lên.
+- Thêm `{-}` để không đánh số, `{.notoc}` để không đưa vào Mục lục (vẫn đánh số): `## Ghi chú {.notoc}`.
+- Số tự gõ ở đầu mục (`## 1.2. Tên`, `## 3. Tên`) được thay bằng số tự động.
+- Tài liệu ngắn không có `# Chương`: `##` được đánh số `1.`, `###` được đánh số `1.1.` và Mục lục bắt đầu từ `##`.
 
 ### 4.2. Hình ảnh (Figures)
 
@@ -200,7 +213,7 @@ Cú pháp đặt trong văn bản:
 | username | VARCHAR(50) | Tên đăng nhập |
 ```
 
-- Tiêu đề tự động đặt **PHÍA TRÊN** bảng theo định dạng:
+- Tiêu đề tự động đặt **PHÍA TRÊN** bảng (hoặc phía dưới nếu khai báo `chu_thich_bang: duoi`) theo định dạng:
   `Bảng X.Y. Bảng thông tin tài khoản người dùng`.
 - Các bảng không gắn chú thích (như Bảng danh mục từ viết tắt) sẽ không bị đánh số thứ tự.
 - Căn lề cột theo cú pháp Markdown: `:---` trái, `:---:` giữa, `---:` phải.
@@ -249,7 +262,7 @@ Tích hợp trực tiếp với cơ sở dữ liệu `references.bib` và extens
 ### 4.7. Danh sách, mã nguồn và định dạng chữ
 
 - Danh sách `-` và `1.` (kể cả lồng nhau) thành danh sách thật của Word. Ký hiệu từng cấp chỉnh trong `config.py` (`LIST_BULLETS`).
-- Khối mã nguồn đặt giữa hai dòng ` ``` ` được in bằng phông Courier New trên nền xám, giữ nguyên từng ký tự.
+- Khối mã nguồn đặt giữa hai dòng ` ``` ` được in bằng phông Courier New trên nền xám, giữ nguyên từng ký tự. Dùng được trong danh sách và trích dẫn; khối từ 10 dòng trở xuống không bị cắt sang trang.
 - Định dạng chữ: `**đậm**`, `_nghiêng_`, `~~gạch~~`, `` `mã` ``, `H<sub>2</sub>O`, `x<sup>2</sup>`, `[liên kết](https://...)`.
 - Sang trang thủ công: viết `\newpage` trên một dòng riêng.
 - Chưa hỗ trợ chú thích chân trang (`[^1]`): công cụ cảnh báo và in nguyên văn.

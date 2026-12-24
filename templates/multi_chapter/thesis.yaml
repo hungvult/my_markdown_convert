@@ -42,3 +42,8 @@ thong_tin:
 # 6. Địa danh và thời gian
 dia_diem: "Hà Nội"
 nam: "2026"
+
+# 7. Tùy chọn trình bày (bỏ dấu # ở đầu dòng để thay đổi mặc định)
+# phu_bia: false          # Bỏ trang phụ bìa
+# toc_depth: 2            # Số cấp tiêu đề trong Mục lục (1-6, mặc định 3)
+# chu_thich_bang: duoi    # Đặt chú thích phía dưới bảng

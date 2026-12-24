@@ -12,6 +12,7 @@ import yaml
 from pathlib import Path
 from typing import Callable
 
+from .config import TOC_DEPTH
 from .blocks import BlockBuilder, Equation, Figure, Heading, Paragraph, Table, walk
 from .parser import MarkdownDocParser, plain_text
 from .indexer import DocIndexer
@@ -66,6 +67,19 @@ def collect_markdown_files(input_path: str) -> list[str]:
         if files:
             return [str(f) for f in files]
     return []
+
+def _choice(raw_cfg: dict, keys: tuple, choices: dict, default, warn: Callable[[str], None]):
+    """Đọc một tùy chọn có tập giá trị cố định; choices = {giá trị: các cách viết được chấp nhận}"""
+    key = next((k for k in keys if k in raw_cfg), None)
+    if key is None:
+        return default
+    text = str(raw_cfg[key]).strip().lower()
+    for value, spellings in choices.items():
+        if text in spellings:
+            return value
+    allowed = ", ".join(spellings[0] for spellings in choices.values())
+    warn(f"Giá trị '{raw_cfg[key]}' của '{key}' không hợp lệ (chấp nhận: {allowed}), dùng mặc định.")
+    return default
 
 def load_metadata(config_path: str, frontmatter_meta: dict, warn: Callable[[str], None] = print) -> dict:
     """Hợp nhất và chuẩn hóa metadata từ file config và frontmatter"""
@@ -210,6 +224,13 @@ def load_metadata(config_path: str, frontmatter_meta: dict, warn: Callable[[str]
         meta["dia_diem"] = str(raw_cfg["dia_diem"]).strip()
     if "nam" in raw_cfg and str(raw_cfg["nam"]).strip():
         meta["nam"] = str(raw_cfg["nam"]).strip()
+
+    # 8. Tùy chọn trình bày
+    meta["phu_bia"] = _choice(raw_cfg, ("phu_bia", "subcover"), {
+        True: ("true", "có", "co", "yes", "on", "1"), False: ("false", "không", "khong", "no", "off", "0")}, True, warn)
+    meta["toc_depth"] = _choice(raw_cfg, ("toc_depth",), {n: (str(n),) for n in range(1, 7)}, TOC_DEPTH, warn)
+    meta["chu_thich_bang"] = _choice(raw_cfg, ("chu_thich_bang",), {
+        "tren": ("tren", "trên", "above"), "duoi": ("duoi", "dưới", "below")}, "tren", warn)
 
     # Lưu lại các trường thô để tương thích
     for k, v in raw_cfg.items():

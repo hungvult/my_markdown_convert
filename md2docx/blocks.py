@@ -11,7 +11,7 @@ from urllib.parse import unquote
 
 from bs4 import BeautifulSoup
 
-from .parser import MarkdownDocParser, merge_text, split_html_tables
+from .parser import TABLE_LABEL, MarkdownDocParser, merge_text, split_html_tables
 
 
 @dataclass
@@ -241,10 +241,10 @@ class BlockBuilder:
         table = Table([])
         caption = tag.find("caption")
         if caption:
-            label = re.search(r'\{#(tbl:[\w-]+)\}', caption.get_text())
+            label = re.search(TABLE_LABEL, caption.get_text())
             table.tbl_id = label and label.group(1)
             for text in caption.find_all(string=re.compile(r'\{#tbl:')):
-                text.replace_with(re.sub(r'\s*\{#tbl:[\w-]+\}', '', text))
+                text.replace_with(re.sub(r'\s*' + TABLE_LABEL, '', text))
             table.caption = self._html_inline(caption)
         for tr in tag.find_all("tr"):
             if tr.find_parent("table") is not tag:

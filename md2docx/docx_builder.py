@@ -3,7 +3,7 @@ Trình dựng tài liệu DOCX chuẩn hóa (DOCX Document Builder)
 Triển khai toàn bộ quy chuẩn định dạng ĐATN:
 - Quản lý Section 1 (Bìa/Phụ bìa), Section 2 (Front Matter), Section 3 (Body)
 - Format chuẩn: Times New Roman, 13pt, 1.2 line spacing, thụt đầu dòng 1cm, căn đều (Justified)
-- Đánh số và căn vị trí bảng (trên), hình ảnh (dưới), công thức toán
+- Đánh số và căn vị trí bảng (trên, hoặc dưới nếu chọn chu_thich_bang: duoi), hình ảnh (dưới), công thức toán
 - Chèn Mục lục tự động, Danh mục Bảng, Danh mục Hình
 """
 import copy
@@ -27,13 +27,13 @@ from . import blocks as B
 from .config import (
     BODY_ALIGNMENT, BODY_FIRST_LINE_INDENT, BODY_FONT_SIZE, BODY_LINE_SPACING, BODY_SPACE_AFTER, BODY_SPACE_BEFORE,
     CAPTION_ALIGNMENT, CAPTION_FONT_SIZE,
-    CODE_BG, CODE_FONT_FAMILY, CODE_FONT_SIZE, CODE_INLINE_FONT_SIZE,
+    CODE_BG, CODE_FONT_FAMILY, CODE_FONT_SIZE, CODE_INLINE_FONT_SIZE, CODE_KEEP_TOGETHER_LINES,
     COLOR_BLACK, FIGURE_MAX_HEIGHT_CM, FIGURE_WIDTH_CM, FONT_FAMILY,
     H1_ALIGNMENT, H1_BOLD, H1_FONT_SIZE, H1_SPACE_AFTER, H1_SPACE_BEFORE,
     H2_ALIGNMENT, H2_BOLD, H2_FONT_SIZE, H2_SPACE_AFTER, H2_SPACE_BEFORE,
     H3_ALIGNMENT, H3_BOLD, H3_FONT_SIZE, H3_SPACE_AFTER, H3_SPACE_BEFORE,
     LINK_COLOR, LIST_BULLETS, LIST_HANGING, LIST_INDENT, LIST_NUMBER_FORMATS,
-    TABLE_BORDER_COLOR, TABLE_HEADER_BG, TEXT_WIDTH_CM,
+    TABLE_BORDER_COLOR, TABLE_HEADER_BG, TEXT_WIDTH_CM, TOC_DEPTH,
 )
 from .cover_generator import CoverGenerator
 from .indexer import DocIndexer
@@ -71,6 +71,8 @@ class DocxReportBuilder:
         self.indexer = indexer
         self.warn = indexer.warn
         self.base_dir = base_dir
+        self.toc_depth = metadata.get("toc_depth", TOC_DEPTH)
+        self.caption_below_table = metadata.get("chu_thich_bang") == "duoi"
         self.doc = Document()
 
         # State tracking
@@ -85,7 +87,7 @@ class DocxReportBuilder:
     # ------------------------------------------------------------------ Khởi tạo
 
     def initialize_document(self):
-        """Khởi tạo tài liệu và tạo trang bìa, phụ bìa"""
+        """Khởi tạo tài liệu và tạo trang bìa, phụ bìa (bỏ phụ bìa bằng 'phu_bia: false')"""
         self._setup_styles()
         self._setup_properties()
         # Kích hoạt tự động cập nhật trường khi mở trên Microsoft Word
@@ -97,8 +99,9 @@ class DocxReportBuilder:
         s1 = SectionManager.setup_cover_section(self.doc)
         CoverGenerator.apply_cover_border(s1)
         CoverGenerator.render_cover_page(self.doc, self.metadata, is_subcover=False)
-        self.doc.add_page_break()
-        CoverGenerator.render_cover_page(self.doc, self.metadata, is_subcover=True)
+        if self.metadata.get("phu_bia", True):
+            self.doc.add_page_break()
+            CoverGenerator.render_cover_page(self.doc, self.metadata, is_subcover=True)
 
     def _setup_styles(self):
         """Phông chữ mặc định, ngôn ngữ kiểm tra chính tả tiếng Việt và kiểu chữ của Mục lục"""
@@ -109,7 +112,7 @@ class DocxReportBuilder:
         lang = styles.element.find('.//' + qn('w:rPrDefault')).find('.//' + qn('w:lang'))
         lang.set(qn('w:val'), 'vi-VN')
 
-        for level in (1, 2, 3):
+        for level in range(1, max(3, self.toc_depth) + 1):
             toc = styles.add_style(f"toc {level}", WD_STYLE_TYPE.PARAGRAPH, builtin=True)
             toc.base_style = normal
             fmt = toc.paragraph_format
@@ -197,8 +200,10 @@ class DocxReportBuilder:
             else:
                 self.ensure_body_section()
             self.in_bibliography = False
-        else:
+        elif info.get("in_front_matter"):
             self.ensure_content_section()
+        else:
+            self.ensure_body_section()
 
         p = self.doc.add_paragraph()
         fmt = p.paragraph_format
@@ -210,9 +215,10 @@ class DocxReportBuilder:
             if not self.section_is_empty:
                 fmt.page_break_before = True
             self.section_is_empty = False
-        if level <= 3:
+        outline_level = info.get("outline_level")
+        if outline_level is not None and outline_level < max(3, self.toc_depth):
             p._p.get_or_add_pPr().insert_element_before(
-                parse_xml('<w:outlineLvl %s w:val="%d"/>' % (nsdecls('w'), level - 1)),
+                parse_xml('<w:outlineLvl %s w:val="%d"/>' % (nsdecls('w'), outline_level)),
                 'w:divId', 'w:cnfStyle', 'w:rPr', 'w:sectPr', 'w:pPrChange')
         self._add_run(p._p, info.get("display", ""), Format(size, bold, italic=level > 3, color=COLOR_BLACK))
 
@@ -268,6 +274,8 @@ class DocxReportBuilder:
         fmt.left_indent, fmt.right_indent = Cm(0.2) + indent, Cm(0.2)
         fmt.space_before, fmt.space_after = Pt(6), Pt(8)
         fmt.line_spacing = 1.0
+        if code.count("\n") < CODE_KEEP_TOGETHER_LINES:
+            fmt.keep_together = True
         self._add_run(p._p, code.expandtabs(4), Format(CODE_FONT_SIZE, font=CODE_FONT_FAMILY))
 
     # ------------------------------------------------------------------ Danh sách
@@ -405,11 +413,13 @@ class DocxReportBuilder:
     def render_table(self, table: B.Table):
         """
         Render bảng (Markdown và HTML dùng chung), hỗ trợ colspan / rowspan:
-        - Caption nằm PHÍA TRÊN bảng: 'Bảng X.Y. <Tên bảng>'
+        - Caption nằm PHÍA TRÊN bảng: 'Bảng X.Y. <Tên bảng>', hoặc phía dưới nếu chọn 'chu_thich_bang: duoi'
         - Header có nền màu nhạt, viền xám, lặp lại khi bảng sang trang
         XML được tạo trực tiếp vì table.cell() / merge() của python-docx tính lại toàn bộ lưới ở mỗi lần gọi (O(n²)).
         """
-        self._render_caption(table.entry, space_before=Pt(8), space_after=Pt(3), keep_with_next=True)
+        caption_below = self.caption_below_table and bool(table.entry)
+        if not caption_below:
+            self._render_caption(table.entry, space_before=Pt(8), space_after=Pt(3), keep_with_next=True)
 
         origins, num_cols = self._layout_grid(table.rows)
         width = Cm(TEXT_WIDTH_CM).twips // num_cols
@@ -436,7 +446,13 @@ class DocxReportBuilder:
                 tr.append(self._table_cell(cell, width, rowspan, colspan, is_continuation=r != r0, num_cols=num_cols))
                 c += colspan
             tbl.append(tr)
+        if caption_below:  # hàng cuối dính với chú thích để không bị tách sang hai trang
+            for pPr in tbl[-1].iter(qn('w:pPr')):
+                pPr.insert(0, OxmlElement('w:keepNext'))
         self.doc.element.body._insert_tbl(tbl)
+        if caption_below:
+            self._render_caption(table.entry, space_before=Pt(4), space_after=Pt(10))
+            return
 
         # Khoảng cách sau bảng
         self.doc.add_paragraph().paragraph_format.space_after = Pt(6)
@@ -522,7 +538,7 @@ class DocxReportBuilder:
         đồng thời để LibreOffice nhận ra đây là một Mục lục thực sự.
         """
         p = self.doc.add_paragraph()
-        self._add_field(p, r'TOC \o "1-3" \h \z \u',
+        self._add_field(p, rf'TOC \o "1-{self.toc_depth}" \h \z \u',
                         "Mục lục chưa được cập nhật. Nhấn chuột phải vào dòng này và chọn Update Field (hoặc nhấn F9).", Format())
 
     def render_catalog(self, catalog: list):

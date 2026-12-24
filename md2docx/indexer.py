@@ -17,6 +17,9 @@ _BARE_KEY = rf'(?<![\w@])@({_KEY})'
 _CHAPTER_PREFIX = re.compile(
     r'^(?:CHƯƠNG\s+(?:\d+\b|[IVXLC]+(?=\s*(?:[.:–—-]|$)))\s*[.:–—-]?|\d+[.:)](?=\s))\s*', re.IGNORECASE)
 
+# Số mục do người viết tự gõ: '1.2. ', '1.2 ', 'A.1: ', '3. ', '3) '  (không phải '3 giai đoạn', '2026 là ...')
+_SECTION_NUMBER = re.compile(r'^(?:(?:[A-Za-z]|\d+)(?:\.\d+)+[.:\s]+|\d{1,2}[.)]\s+)')
+
 class DocIndexer:
     def __init__(self, warn: Callable[[str], None] = print):
         self.warn = warn
@@ -36,6 +39,9 @@ class DocIndexer:
 
         # Đang ở phần đầu tài liệu (Lời cảm ơn, ...): đề mục con không đánh số
         self.in_front_matter = False
+
+        # Đã có tiêu đề cấp 1 ở phần nội dung; nếu chưa thì '##' là cấp cao nhất của tài liệu
+        self.has_body_h1 = False
 
         # Symbol table: id -> display_label (ví dụ: 'fig:arch' -> 'Hình 1.1')
         self.symbols: Dict[str, str] = {}
@@ -153,8 +159,18 @@ class DocIndexer:
         if is_references:
             self.has_references_heading = True
 
+        if level == 1:
+            # Mục lục và các danh mục chỉ chứa nội dung tự sinh, nên '##' phía sau thuộc về phần nội dung
+            self.in_front_matter = is_front_matter and not (is_toc or is_lof or is_lot)
+            self.has_body_h1 = self.has_body_h1 or not is_front_matter
+
+        # Cấp trong Mục lục: tài liệu không có tiêu đề cấp 1 thì '##' đứng ở cấp đầu tiên
+        is_promoted = level in (2, 3) and not self.has_body_h1 and not self.in_front_matter
+        outline_level = None if 'notoc' in classes else level - (2 if is_promoted else 1)
+
         def result(kind: str, display: str, **flags) -> dict:
             base = {
+                "outline_level": outline_level, "in_front_matter": self.in_front_matter,
                 "level": level, "type": kind, "display": display, "id": heading_id,
                 "is_front_matter": False, "is_toc": False, "is_lof": False, "is_lot": False,
                 "is_references": False, "is_appendix": False, "is_unnumbered": False,
@@ -163,7 +179,6 @@ class DocIndexer:
 
         # Heading 1
         if level == 1:
-            self.in_front_matter = is_front_matter
             self.in_appendix = is_appendix and not is_front_matter
 
             if is_front_matter:
@@ -208,17 +223,17 @@ class DocIndexer:
         # Heading 2, 3
         elif level in (2, 3):
             kind = "section" if level == 2 else "subsection"
-            c_title = re.sub(r'^(?:[A-Za-z]|\d+)(?:\.\d+)+[\.:\s]+', '', clean_title).strip()
+            c_title = _SECTION_NUMBER.sub('', clean_title).strip()
             if is_unnumbered or self.in_front_matter:
                 res = result(kind, c_title, is_appendix=self.in_appendix, is_unnumbered=True)
             else:
                 if level == 2:
                     self.h2_idx += 1
                     self.h3_idx = 0
-                    num = f"{self._prefix()}.{self.h2_idx}"
+                    num = f"{self._section_prefix()}{self.h2_idx}"
                 else:
                     self.h3_idx += 1
-                    num = f"{self._prefix()}.{max(1, self.h2_idx)}.{self.h3_idx}"
+                    num = f"{self._section_prefix()}{max(1, self.h2_idx)}.{self.h3_idx}"
                 res = result(kind, f"{num}. {c_title}", num=num, is_appendix=self.in_appendix)
 
         else:
@@ -234,6 +249,10 @@ class DocIndexer:
 
     def _prefix(self) -> str:
         return self.current_appendix_letter if self.in_appendix else str(max(1, self.chapter_idx))
+
+    def _section_prefix(self) -> str:
+        """Phần số đứng trước số mục; mục nằm ngoài mọi chương được đánh số thẳng 1., 1.1."""
+        return f"{self._prefix()}." if self.in_appendix or self.chapter_idx else ""
 
     def _reset_counters(self, keep_labels: bool = False):
         self.h2_idx = 0

@@ -81,4 +81,8 @@ CODE_FONT_FAMILY = "Courier New"
 CODE_FONT_SIZE = Pt(10)
 CODE_INLINE_FONT_SIZE = Pt(11)
 CODE_BG = "F5F5F5"
+CODE_KEEP_TOGETHER_LINES = 10  # Khối code ngắn không bị cắt đôi khi sang trang
 LINK_COLOR = RGBColor(0, 102, 204)
+
+# 12. Mục lục
+TOC_DEPTH = 3               # Số cấp tiêu đề mặc định, đổi bằng 'toc_depth' trong thesis.yaml
